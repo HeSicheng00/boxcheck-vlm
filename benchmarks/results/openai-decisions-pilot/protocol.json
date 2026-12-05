@@ -1,0 +1,20 @@
+{
+  "model": "gpt-6-luna",
+  "questions": [
+    {
+      "type": "predicate",
+      "name": "baseline",
+      "instructions": "Does the proposed object-detection annotation have a defect?"
+    },
+    {
+      "type": "predicate",
+      "name": "criteria",
+      "instructions": "Does the proposed object-detection annotation have a defect?\n\nYes: The outlined box marks background, targets a different object or instance than the proposed class, or visibly cuts off a substantial part of the target's visible extent, is shifted away from it, or encloses substantial unnecessary space. Judge the outlined region, not other objects in the crop.\nNo: The outlined box identifies an instance of the proposed class and reasonably encloses its visible extent. Accept minor edge differences. Ignore off-box objects unless they show that the box is misplaced. Do not infer unseen parts behind occlusion or beyond the image edge."
+    }
+  ],
+  "manifest_sha256": "7d9737b9b7746cad31548b907bd86c05bd30ebdb0efc60f873d0b191644e4878",
+  "provider": "openai",
+  "endpoint": "https://api.openai.com/v1/decisions",
+  "image_detail": "high",
+  "cache_mode": "explicit_without_breakpoints"
+}

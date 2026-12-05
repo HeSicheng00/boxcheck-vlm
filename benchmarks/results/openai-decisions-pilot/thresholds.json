@@ -1,0 +1,11 @@
+{
+  "pass_threshold": 0.0,
+  "defect_threshold": 0.8,
+  "dev_rows": 24,
+  "dev_pairs": 24,
+  "pass_candidates": [
+    0.1,
+    0.2,
+    0.3
+  ]
+}

@@ -1,0 +1,434 @@
+{
+  "thresholds": {
+    "pass_threshold": 0.1,
+    "defect_threshold": 0.8,
+    "dev_rows": 24,
+    "dev_pairs": 24,
+    "pass_candidates": [
+      0.1,
+      0.2,
+      0.3
+    ]
+  },
+  "splits": {
+    "dev": {
+      "planned": 24,
+      "attempted": 24,
+      "paired": 24,
+      "requests_without_full_pair": 0,
+      "known_input_tokens": 32836,
+      "requests_without_usage": 0,
+      "paired_difference": {
+        "accuracy_delta": 0.16666666666666666,
+        "ci95": [
+          0.041666666666666664,
+          0.2916666666666667
+        ],
+        "improvements": [
+          "det-documents_ui-dev-00023",
+          "det-wildlife_underwater-dev-00023",
+          "det-wildlife_underwater-dev-00014",
+          "det-everyday-dev-00029"
+        ],
+        "regressions": []
+      },
+      "variants": {
+        "baseline": {
+          "binary": {
+            "correct": 14,
+            "total": 24,
+            "true_positive": 3,
+            "true_negative": 11,
+            "false_positive": 1,
+            "false_negative": 9
+          },
+          "by_error_type": {
+            "box_background": {
+              "correct": 1,
+              "total": 2,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_off": {
+              "correct": 0,
+              "total": 2,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 2
+            },
+            "box_slightly_off": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_very_off": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_wrong_object": {
+              "correct": 0,
+              "total": 2,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 2
+            },
+            "class_swap_cross_domain": {
+              "correct": 2,
+              "total": 2,
+              "true_positive": 2,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "class_swap_random": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "class_swap_similar": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "none": {
+              "correct": 11,
+              "total": 12,
+              "true_positive": 0,
+              "true_negative": 11,
+              "false_positive": 1,
+              "false_negative": 0
+            }
+          },
+          "routing": {
+            "review": 22,
+            "defect": 2
+          },
+          "bad_pass": 0,
+          "good_defect": 0
+        },
+        "criteria": {
+          "binary": {
+            "correct": 18,
+            "total": 24,
+            "true_positive": 6,
+            "true_negative": 12,
+            "false_positive": 0,
+            "false_negative": 6
+          },
+          "by_error_type": {
+            "box_background": {
+              "correct": 2,
+              "total": 2,
+              "true_positive": 2,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "box_off": {
+              "correct": 1,
+              "total": 2,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_slightly_off": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_very_off": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "box_wrong_object": {
+              "correct": 1,
+              "total": 2,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "class_swap_cross_domain": {
+              "correct": 2,
+              "total": 2,
+              "true_positive": 2,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "class_swap_random": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "class_swap_similar": {
+              "correct": 0,
+              "total": 1,
+              "true_positive": 0,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "none": {
+              "correct": 12,
+              "total": 12,
+              "true_positive": 0,
+              "true_negative": 12,
+              "false_positive": 0,
+              "false_negative": 0
+            }
+          },
+          "routing": {
+            "review": 20,
+            "defect": 3,
+            "pass": 1
+          },
+          "bad_pass": 0,
+          "good_defect": 0
+        }
+      }
+    },
+    "test": {
+      "planned": 96,
+      "attempted": 96,
+      "paired": 96,
+      "requests_without_full_pair": 0,
+      "known_input_tokens": 131601,
+      "requests_without_usage": 0,
+      "paired_difference": {
+        "accuracy_delta": -0.010416666666666666,
+        "ci95": [
+          -0.052083333333333336,
+          0.03125
+        ],
+        "improvements": [
+          "det-agriculture-test-00084",
+          "det-industrial-test-00070"
+        ],
+        "regressions": [
+          "det-agriculture-test-00203",
+          "det-agriculture-test-00163",
+          "det-medical-test-00031"
+        ]
+      },
+      "variants": {
+        "baseline": {
+          "binary": {
+            "correct": 73,
+            "total": 96,
+            "true_positive": 30,
+            "true_negative": 43,
+            "false_positive": 5,
+            "false_negative": 18
+          },
+          "by_error_type": {
+            "box_background": {
+              "correct": 8,
+              "total": 8,
+              "true_positive": 8,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "box_off": {
+              "correct": 1,
+              "total": 6,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 5
+            },
+            "box_slightly_off": {
+              "correct": 1,
+              "total": 5,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 4
+            },
+            "box_very_off": {
+              "correct": 2,
+              "total": 5,
+              "true_positive": 2,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 3
+            },
+            "box_wrong_object": {
+              "correct": 4,
+              "total": 8,
+              "true_positive": 4,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 4
+            },
+            "class_swap_cross_domain": {
+              "correct": 6,
+              "total": 6,
+              "true_positive": 6,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "class_swap_random": {
+              "correct": 5,
+              "total": 5,
+              "true_positive": 5,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "class_swap_similar": {
+              "correct": 3,
+              "total": 5,
+              "true_positive": 3,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 2
+            },
+            "none": {
+              "correct": 43,
+              "total": 48,
+              "true_positive": 0,
+              "true_negative": 43,
+              "false_positive": 5,
+              "false_negative": 0
+            }
+          },
+          "routing": {
+            "defect": 14,
+            "review": 82
+          },
+          "bad_pass": 0,
+          "good_defect": 1
+        },
+        "criteria": {
+          "binary": {
+            "correct": 72,
+            "total": 96,
+            "true_positive": 27,
+            "true_negative": 45,
+            "false_positive": 3,
+            "false_negative": 21
+          },
+          "by_error_type": {
+            "box_background": {
+              "correct": 8,
+              "total": 8,
+              "true_positive": 8,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "box_off": {
+              "correct": 1,
+              "total": 6,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 5
+            },
+            "box_slightly_off": {
+              "correct": 1,
+              "total": 5,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 4
+            },
+            "box_very_off": {
+              "correct": 1,
+              "total": 5,
+              "true_positive": 1,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 4
+            },
+            "box_wrong_object": {
+              "correct": 3,
+              "total": 8,
+              "true_positive": 3,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 5
+            },
+            "class_swap_cross_domain": {
+              "correct": 6,
+              "total": 6,
+              "true_positive": 6,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 0
+            },
+            "class_swap_random": {
+              "correct": 4,
+              "total": 5,
+              "true_positive": 4,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 1
+            },
+            "class_swap_similar": {
+              "correct": 3,
+              "total": 5,
+              "true_positive": 3,
+              "true_negative": 0,
+              "false_positive": 0,
+              "false_negative": 2
+            },
+            "none": {
+              "correct": 45,
+              "total": 48,
+              "true_positive": 0,
+              "true_negative": 45,
+              "false_positive": 3,
+              "false_negative": 0
+            }
+          },
+          "routing": {
+            "defect": 17,
+            "review": 78,
+            "pass": 1
+          },
+          "bad_pass": 0,
+          "good_defect": 2
+        }
+      }
+    }
+  },
+  "cost": {
+    "standard_input_usd_per_million": 0.1,
+    "known_input_tokens": 164437,
+    "known_usage_list_price_usd": 0.016443700000000002,
+    "usage_unreported_requests": 0,
+    "upper_bound_including_unreported_usd": 0.016443700000000002
+  }
+}

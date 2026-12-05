@@ -1,0 +1,18 @@
+{
+  "model": "gemini-decision-1",
+  "questions": {
+    "baseline": {
+      "type": "noul",
+      "instructions": "Does the proposed object-detection annotation have a defect?"
+    },
+    "criteria": {
+      "type": "noul",
+      "instructions": "Does the proposed object-detection annotation have a defect?",
+      "criteria": {
+        "true_description": "The outlined box marks background, targets a different object or instance than the proposed class, or visibly cuts off a substantial part of the target's visible extent, is shifted away from it, or encloses substantial unnecessary space. Judge the outlined region, not other objects in the crop.",
+        "false_description": "The outlined box identifies an instance of the proposed class and reasonably encloses its visible extent. Accept minor edge differences. Ignore off-box objects unless they show that the box is misplaced. Do not infer unseen parts behind occlusion or beyond the image edge."
+      }
+    }
+  },
+  "manifest_sha256": "7d9737b9b7746cad31548b907bd86c05bd30ebdb0efc60f873d0b191644e4878"
+}

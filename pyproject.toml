@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boxcheck"
+version = "0.1.0"
+description = "Audit object detection results with interchangeable decision models."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["Pillow"]
+
+[project.optional-dependencies]
+providers = ["requests", "python-dotenv"]
+
+[project.scripts]
+boxcheck = "boxcheck.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["boxcheck", "boxcheck.*"]
+
+[tool.setuptools.package-data]
+boxcheck = ["demo_assets/*.jpg", "demo_assets/PHOTO_CREDITS.md"]
