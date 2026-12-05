@@ -2,7 +2,7 @@
 
 **Audit object detection annotations with fewer VLM calls.**
 
-Open a COCO dataset, flag questionable boxes, and review the results beside the original image. Run Terra on each box or let Luna handle high-confidence flags and send the remaining cases to Terra.
+Open a COCO dataset, flag questionable boxes, and review the results beside the original image. Run **GPT-6.1 Terra**, a vision-language model, on every box. Or use **GPT-6 Luna**, a lower-cost decision model, to flag clear defects and send the remaining boxes to Terra for review.
 
 [Try the offline demo](#try-the-offline-demo) · [Audit your dataset](#audit-your-dataset) · [Compare benchmark results](#benchmark-results) · [Python API](#python-api)
 
@@ -12,7 +12,19 @@ Open a COCO dataset, flag questionable boxes, and review the results beside the 
 
 ## Try the offline demo
 
-Requires Python 3.12 or newer. Run these commands from the boxcheck-vlm repository root in PowerShell.
+Requires Python 3.12 or newer. Run the commands from the repository root.
+
+**macOS / Linux**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/boxcheck demo --output demo-report
+```
+
+Open `demo-report/index.html` in a browser. Use `open demo-report/index.html` on macOS or `xdg-open demo-report/index.html` on a Linux desktop.
+
+**Windows PowerShell**
 
 ```powershell
 python -m venv .venv
@@ -21,13 +33,24 @@ python -m venv .venv
 Invoke-Item .\demo-report\index.html
 ```
 
-In the parent project workspace, use its existing virtual environment and install `.\boxcheck` instead of `.`. The demo runs offline without credentials. Filter by verdict or category in `index.html`. Open `report.json` for original COCO IDs, coordinates, and model stages.
+The demo runs offline without credentials. Filter by verdict or category in `index.html`. Open `report.json` for original COCO IDs, coordinates, and model stages.
 
 ## Audit your dataset
 
-Install the provider extra with `python -m pip install ".[providers]"` and set `OPENAI_API_KEY` in the environment or workspace `.env`. The environment takes precedence. Use `--dry-run` to validate input and estimate the worst-route cost before running.
+Reuse the `.venv` from the demo. Set `OPENAI_API_KEY` in your environment or in a `.env` file at the repository root. The environment takes precedence. Check the `--dry-run` estimate before running the live audit.
+
+**macOS / Linux**
+
+```bash
+.venv/bin/python -m pip install ".[providers]"
+.venv/bin/boxcheck audit --annotations instances.json --images images --mode luna-terra --output audit-report --max-boxes 100 --dry-run
+.venv/bin/boxcheck audit --annotations instances.json --images images --mode luna-terra --output audit-report --max-boxes 100
+```
+
+**Windows PowerShell**
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install ".[providers]"
 .\.venv\Scripts\boxcheck.exe audit --annotations .\instances.json --images .\images --mode luna-terra --output .\audit-report --max-boxes 100 --dry-run
 .\.venv\Scripts\boxcheck.exe audit --annotations .\instances.json --images .\images --mode luna-terra --output .\audit-report --max-boxes 100
 ```
@@ -41,7 +64,7 @@ Install the provider extra with `python -m pip install ".[providers]"` and set `
 | `--rules rules.json` | Supplies English `label_definitions` and `annotation_guidelines`. |
 | `--max-images`, `--max-boxes` | Bounds the input in file order. |
 
-A run writes `index.html`, `report.json`, local evidence images, and a stage journal. Reuse the same output directory with identical inputs and settings to resume without repeating recorded calls. The provider receives the marked crop and its English review context. The CLI scores existing boxes. Full-frame missed-object evaluation is a separate workflow.
+Open `audit-report/index.html` to browse the results. The output directory also contains `report.json`, local evidence images, and a stage journal. Reuse the same output directory with identical inputs and settings to resume without repeating recorded calls. The provider receives the marked crop and its English review context. The CLI scores existing boxes. Full-frame missed-object evaluation is a separate workflow.
 
 This example adds a class definition and a project rule.
 
