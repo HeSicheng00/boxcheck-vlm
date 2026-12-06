@@ -1,5 +1,7 @@
 # boxcheck-vlm
 
+[![CI](https://github.com/HeSicheng00/boxcheck-vlm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HeSicheng00/boxcheck-vlm/actions/workflows/ci.yml)
+
 **Find questionable boxes in COCO annotations and detector predictions.**
 
 BoxCheck looks at each outlined crop and asks whether it points to the proposed class and whether it fits the visible object. Screen with **GPT-6 Luna** or **Gemini Decision 1**, then send uncertain boxes to **GPT-6.1 Terra** for review. Open the results beside the original image.
