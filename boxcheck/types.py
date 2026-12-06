@@ -8,9 +8,8 @@ Evidence = Mapping[str, object]
 
 
 class CheckKind(StrEnum):
-    BOX_FIT = "box_fit"
-    BACKGROUND = "background"
-    LABEL = "label"
+    IDENTITY = "identity"
+    FIT = "fit"
     MISSED_DETECTION = "missed_detection"
 
 

@@ -24,7 +24,7 @@ def main() -> None:
     )
     config = ModelConfig(provider="mock", model_id="synthetic-demo")
     adapter = MockAdapter({
-        (CheckKind.LABEL, "shape-1"): AdapterError(FailureKind.TIMEOUT, "Simulated timeout."),
+        (CheckKind.IDENTITY, "shape-1"): AdapterError(FailureKind.TIMEOUT, "Simulated timeout."),
         (CheckKind.MISSED_DETECTION, None): Decision(
             CheckStatus.DEFECT, {"reason": "The blue circle has no box."},
         ),

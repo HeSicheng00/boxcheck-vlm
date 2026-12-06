@@ -1,18 +1,16 @@
 # boxcheck-vlm
 
-**Audit object detection annotations with fewer VLM calls.**
+**Find questionable boxes in COCO annotations and detector predictions.**
 
-Open a COCO dataset, flag questionable boxes, and review the results beside the original image. Run **GPT-6.1 Terra**, a vision-language model, on every box. Or use **GPT-6 Luna**, a lower-cost decision model, to flag clear defects and send the remaining boxes to Terra for review.
+BoxCheck looks at each outlined crop and asks whether it points to the proposed class and whether it fits the visible object. Screen with **GPT-6 Luna** or **Gemini Decision 1**, then send uncertain boxes to **GPT-6.1 Terra** for review. Open the results beside the original image.
 
-[Try the offline demo](#try-the-offline-demo) · [Audit your dataset](#audit-your-dataset) · [Compare benchmark results](#benchmark-results) · [Python API](#python-api)
+[Try the offline demo](#try-the-offline-demo) · [Audit a COCO dataset](#audit-a-coco-dataset) · [Benchmark](#benchmark) · [Python API](#python-api)
 
-![The offline audit report with numbered boxes on a real warehouse photo and a flagged forklift crop.](docs/assets/report-preview.png)
-
-*Actual offline report using public-domain warehouse photographs. The example boxes and verdicts are scripted.* [Photo credits](boxcheck/demo_assets/PHOTO_CREDITS.md)
+![BoxCheck cascade. A COCO box is cropped with its outline and screened for identity and box fit. Either score at or above 0.80 flags the box directly. Other boxes go to Terra. The report shows both checks and their evidence.](docs/assets/cascade-guide.png)
 
 ## Try the offline demo
 
-Requires Python 3.12 or newer. Run the commands from the repository root.
+Use Python 3.12 or newer and run the commands from the repository root.
 
 **macOS / Linux**
 
@@ -22,7 +20,7 @@ python3 -m venv .venv
 .venv/bin/boxcheck demo --output demo-report
 ```
 
-Open `demo-report/index.html` in a browser. Use `open demo-report/index.html` on macOS or `xdg-open demo-report/index.html` on a Linux desktop.
+Open `demo-report/index.html` in a browser, or use `open demo-report/index.html` on macOS and `xdg-open demo-report/index.html` on a Linux desktop.
 
 **Windows PowerShell**
 
@@ -33,11 +31,20 @@ python -m venv .venv
 Invoke-Item .\demo-report\index.html
 ```
 
-The demo runs offline without credentials. Filter by verdict or category in `index.html`. Open `report.json` for original COCO IDs, coordinates, and model stages.
+![Offline BoxCheck report showing a forklift whose identity passes while the box fit is flagged.](docs/assets/report-preview.png)
 
-## Audit your dataset
+*The demo uses public-domain warehouse photos and scripted verdicts. It runs without API credentials.* [Photo credits](boxcheck/demo_assets/PHOTO_CREDITS.md)
 
-Reuse the `.venv` from the demo. Set `OPENAI_API_KEY` in your environment or in a `.env` file at the repository root. The environment takes precedence. Check the `--dry-run` estimate before running the live audit.
+## Audit a COCO dataset
+
+Point BoxCheck to a COCO annotations file and the matching image directory. Set API keys in your environment or in a `.env` file at the repository root. Environment variables take precedence.
+
+| Mode | Who checks the boxes | API keys |
+| --- | --- | --- |
+| `luna-terra` | Luna screens, Terra reviews | `OPENAI_API_KEY` |
+| `gemini-terra` | Gemini Decision 1 screens, Terra reviews | `GEMINI_API_KEY`, `OPENAI_API_KEY` |
+| `terra` | Terra reviews every valid box | `OPENAI_API_KEY` |
+| `mock` | Scripted checks for validating your local pipeline | None |
 
 **macOS / Linux**
 
@@ -55,18 +62,7 @@ Reuse the `.venv` from the demo. Set `OPENAI_API_KEY` in your environment or in 
 .\.venv\Scripts\boxcheck.exe audit --annotations .\instances.json --images .\images --mode luna-terra --output .\audit-report --max-boxes 100
 ```
 
-| Option | Behavior |
-| --- | --- |
-| `--mode terra` | One Terra verdict for every valid candidate box. |
-| `--mode luna-terra` | Luna flags scores at or above `0.80`. Terra handles lower scores and single-case Luna failures. |
-| `--mode mock` | Scripted pass verdicts for checking the pipeline on your data. The demo also includes a flag and an unresolved box. |
-| `--predictions results.json` | Audits the COCO results array. Images and category names come from `--annotations`. |
-| `--rules rules.json` | Supplies English `label_definitions` and `annotation_guidelines`. |
-| `--max-images`, `--max-boxes` | Bounds the input in file order. |
-
-Open `audit-report/index.html` to browse the results. The output directory also contains `report.json`, local evidence images, and a stage journal. Reuse the same output directory with identical inputs and settings to resume without repeating recorded calls. The provider receives the marked crop and its English review context. The CLI scores existing boxes. Full-frame missed-object evaluation is a separate workflow.
-
-This example adds a class definition and a project rule.
+Use `--predictions results.json` to audit detector output against the image and category index in `--annotations`. Use `--max-images` or `--max-boxes` to limit a run. Add project-specific labels and rules with `--rules rules.json`.
 
 ```json
 {
@@ -75,40 +71,32 @@ This example adds a class definition and a project rule.
 }
 ```
 
-## Benchmark results
+### What the models check
 
-### Live comparison on 320 held-out boxes
+| Check | Examples of defects |
+| --- | --- |
+| **Identity** | Wrong class, background, or the wrong object inside the outline |
+| **Box fit** | A shifted box, a substantial visible part cut off, or too much background |
 
-**Luna → Terra reduced model cost by 25% on this sample.** It found four more bad boxes overall and flagged six more correct boxes. Model cost excludes human review.
+The Decision model scores both checks in one request. Either defect score at or above `0.80` flags the box directly. Every other box goes to Terra, including boxes with missing scores. Terra provides a verdict for each check. A box passes when both Terra checks pass.
 
-![Live cost comparison for 320 boxes. Terra alone cost $0.2336 and Luna to Terra cost $0.1753.](docs/assets/live-cost.png)
+Open `audit-report/index.html` to filter and inspect the results. The report shows the numbered frame, outlined crop, check results and model source. Use `report.json` for COCO IDs, coordinates, Decision scores, confidence and stage outcomes. Run again with the same inputs, settings and output directory to resume from the saved journal.
 
-| Route | Accuracy | Bad boxes missed¹ | Good boxes flagged | Position errors found | Terra calls | Model cost | P95² |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Terra alone | 253/320 (79.1%) | 28/160 | 39/160 | 30/40 | 320 | $0.2336 | 3.70 s |
-| Luna → Terra | 251/320 (78.4%) | 24/160 | 45/160 | 34/40 | 219 | $0.1753 | 3.44 s |
+## Benchmark
 
-¹ A defective box with an unresolved verdict counts as a miss. ² Sum of the measured model requests for a box, including network time. The cascade also made 320 Luna calls, included in its cost. [Live results and raw journal](benchmarks/results/live-cascade/README.md)
+On **320 held-out VisVerify-Bench crops**, the Luna route used 103 fewer Terra calls and cost **26% less** than Terra alone. It missed five fewer bad boxes and flagged seven more good boxes.
 
-### Model and cascade pilot on 96 held-out boxes
+| Route | Accuracy | Bad boxes missed | Good boxes flagged | Unresolved | Terra calls | Model cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.1 Terra | 250/320 (78.1%) | 21 | 49 | 0 | 320 | $0.2695 |
+| GPT-6 Luna → Terra | 248/320 (77.5%) | 16 | 56 | 0 | 217 | $0.1990 |
+| Gemini Decision 1 → Terra | 251/320 (78.4%) | 20 | 49 | 0 | 270 | $0.2692 |
 
-The Decision APIs evaluated two prompt variants per request. The table shows the higher-accuracy prompt for each standalone model and the full estimated charge for its paired requests. The cascade costs include the first-stage calls and the Terra calls selected by offline replay. Both tables exclude the development splits.
-
-| Model or route | Prompt | Accuracy | Bad boxes missed | Good boxes flagged | Model calls | Model cost |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemini Decision 1 | Baseline | 73/96 (76.0%) | 18 | 5 | 96 | $0.0132 |
-| GPT-6 Luna | Criteria | 67/96 (69.8%) | 16 | 13 | 96 | $0.0064 |
-| GPT-6.1 Terra | Criteria | 73/96 (76.0%) | 9 | 14 | 96 | $0.0725 |
-| Gemini → Terra, offline replay | Criteria | 74/96 (77.1%) | 8 | 14 | 96 + 78 | $0.0747 |
-| Luna → Terra, offline replay | Criteria | 73/96 (76.0%) | 6 | 17 | 96 + 63 | $0.0559 |
-
-![Prompt experiment on 96 boxes, comparing Gemini Decision 1 and GPT-6 Luna for overall accuracy and box placement.](benchmarks/results/openai-decisions-pilot/provider-comparison.png)
-
-[Prompt comparison and raw results](benchmarks/results/openai-decisions-pilot/comparison.md) · [Cascade replay](benchmarks/results/terra-cascade-pilot/README.md) · [Reproduce the benchmarks](benchmarks/README.md) · [VisVerify-Bench dataset](https://huggingface.co/datasets/FaisaI/VisVerify-Bench)
+All three models were called on each test crop. The cascade rows replay routing with the measured Decision scores and a shared set of Terra verdicts. Each cascade cost includes all 320 Decision requests and the Terra requests selected by that route. USD estimates use reported token usage. Unresolved defective boxes count as misses. [Full results and logs](benchmarks/results/box-checks/README.md) · [Reproduce the benchmark](benchmarks/README.md)
 
 ## Python API
 
-The library also exposes `audit_frame()` for callers that want three independent box checks and a frame-level missed-detection check. The CLI uses a single combined box verdict per provider call.
+`audit_frame()` runs the identity and fit checks on each outlined crop and checks the numbered image for missing detections. Supply a `DecisionAdapter` to run it inside your own workflow.
 
 ```python
 from pathlib import Path
@@ -117,14 +105,15 @@ from boxcheck import Detection, Frame, MockAdapter, ModelConfig, ProjectRules, a
 
 report = audit_frame(
     Frame("frame-01", Path("frame.png").read_bytes()),
-    [Detection("object-42", "rectangle", (12.5, 18, 81, 60))],
-    ProjectRules(frozenset({"rectangle"}), annotation_guidelines="Draw tight boxes."),
+    [Detection("object-42", "forklift", (12.5, 18, 81, 60))],
+    ProjectRules(frozenset({"forklift"}), annotation_guidelines="Enclose the visible object."),
     ModelConfig(provider="mock", model_id="example"),
     adapter=MockAdapter(),
 )
-print(report.status, report.missed_detection.status)
+
+for check in report.detections[0].checks:
+    print(check.kind, check.status)
+print(report.missed_detection.status)
 ```
 
-The Python API uses half-open pixel coordinates `(left, top, right, bottom)` on the stored pixel grid. Right and bottom may equal the image dimensions. Invalid boxes, duplicate detection IDs, undecodable images, and provider mismatches raise `InputValidationError` before model calls. Each valid check returns `pass`, `defect`, or `review`, and a failed check retains its failure reason. A frame is `complete`, `partial`, or `failed` according to whether all, some, or none of its checks returned verdicts.
-
-Custom adapters expose a `provider` string and implement `decide(task: CheckTask) -> Decision`. The task contains the English question, rules, model configuration and image view. Box tasks use a PNG crop with 10% padding and an exclusive `crop_bbox`. Frame tasks use a numbered PNG or the original bytes when no boxes exist. Return a `Decision` with optional evidence, or raise `AdapterError` for a structured failure. `MockAdapter` accepts scripted outcomes keyed by `(CheckKind, detection_id)`, with `None` for the frame check.
+The API takes half-open `(left, top, right, bottom)` pixel coordinates. Adapters implement `decide(task: CheckTask) -> Decision` and can attach evidence or raise a structured `AdapterError`. The report retains per-check failures and reports whether execution was complete, partial, or failed.

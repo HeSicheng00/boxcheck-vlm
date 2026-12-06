@@ -1,0 +1,12 @@
+{
+  "manifest_sha256": "6f1f26dcd1913998adc15f5afb494f1c29310e3441dc45bd532a4a0ec3dad63b",
+  "gemini_model": "gemini-decision-1",
+  "terra_model": "gpt-6.1-terra",
+  "criteria_prompt": "Does the proposed object-detection annotation have a defect?\n\nYes: The outlined box marks background, targets a different object or instance than the proposed class, or visibly cuts off a substantial part of the target's visible extent, is shifted away from it, or encloses substantial unnecessary space. Judge the outlined region, not other objects in the crop.\nNo: The outlined box identifies an instance of the proposed class and reasonably encloses its visible extent. Accept minor edge differences. Ignore off-box objects unless they show that the box is misplaced. Do not infer unseen parts behind occlusion or beyond the image edge.",
+  "gemini_question_count": 1,
+  "defect_threshold": 0.8,
+  "auto_pass": false,
+  "terra_reasoning": "low",
+  "terra_max_output_tokens": 256,
+  "max_concurrent_samples": 4
+}

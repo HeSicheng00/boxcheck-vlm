@@ -34,7 +34,7 @@ class AuditTests(unittest.TestCase):
 
     def test_individual_tasks_attach_crops_rules_and_numbers(self):
         evidence = {"p_yes": 0.49, "reason": "Partly occluded."}
-        adapter = RecordingAdapter({(CheckKind.BOX_FIT, "a"): Decision(CheckStatus.REVIEW, evidence)})
+        adapter = RecordingAdapter({(CheckKind.IDENTITY, "a"): Decision(CheckStatus.REVIEW, evidence)})
         report = self.run_audit([self.detection, Detection("b", "rectangle", (85, 62, 100, 80))], adapter)
 
         self.assertEqual(report.status, ReportStatus.COMPLETE)
@@ -42,16 +42,17 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(report.detections[0].detection.bbox, tuple(self.detection.bbox))
         self.assertEqual(report.detections[0].checks[0].evidence, evidence)
         self.assertEqual(report.detections[0].checks[0].status, CheckStatus.REVIEW)
-        expected_checks = [CheckKind.BOX_FIT, CheckKind.BACKGROUND, CheckKind.LABEL]
+        expected_checks = [CheckKind.IDENTITY, CheckKind.FIT]
         self.assertEqual([task.kind for task in adapter.tasks], expected_checks * 2 + [CheckKind.MISSED_DETECTION])
-        self.assertEqual(adapter.tasks[2].detection.label, "unknown")
-        self.assertEqual(adapter.tasks[2].detection.detection_id, "a")
-        self.assertIs(adapter.tasks[2].model_config, self.config)
-        self.assertIs(adapter.tasks[2].rules, self.rules)
+        self.assertEqual(adapter.tasks[1].detection.label, "unknown")
+        self.assertEqual(adapter.tasks[1].detection.detection_id, "a")
+        self.assertIs(adapter.tasks[1].model_config, self.config)
+        self.assertIs(adapter.tasks[1].rules, self.rules)
         self.assertEqual(adapter.tasks[0].crop_bbox, (0, 2, 11, 20))
         self.assertEqual(adapter.tasks[3].crop_bbox, (2, 2, 17, 20))
         with Image.open(BytesIO(adapter.tasks[0].image_bytes)) as crop:
             self.assertEqual((crop.format, crop.size), ("PNG", (13, 22)))
+            self.assertEqual(crop.getpixel((0, 2)), (255, 206, 54))
         with Image.open(BytesIO(adapter.tasks[3].image_bytes)) as crop:
             self.assertEqual(crop.size, (17, 20))
         whole_frame = adapter.tasks[-1]
@@ -95,22 +96,20 @@ class AuditTests(unittest.TestCase):
         class FailingAdapter(RecordingAdapter):
             def decide(self, task):
                 super().decide(task)
-                if task.kind == CheckKind.BOX_FIT:
+                if task.kind == CheckKind.IDENTITY:
                     raise TimeoutError("Simulated timeout")
-                if task.kind == CheckKind.BACKGROUND:
+                if task.kind == CheckKind.FIT:
                     raise AdapterError(FailureKind.REFUSAL, "Simulated refusal")
-                if task.kind == CheckKind.LABEL:
-                    return {"status": "ambiguous"}
                 return Decision(CheckStatus.DEFECT, {"reason": "A target lacks a box."})
 
         adapter = FailingAdapter()
         report = self.run_audit([self.detection], adapter)
         self.assertEqual(report.status, ReportStatus.PARTIAL)
-        self.assertEqual(len(adapter.tasks), 4)
-        self.assertEqual([check.status for check in report.detections[0].checks], [CheckStatus.FAILED] * 3)
+        self.assertEqual(len(adapter.tasks), 3)
+        self.assertEqual([check.status for check in report.detections[0].checks], [CheckStatus.FAILED] * 2)
         self.assertEqual(
             [check.failure.kind for check in report.detections[0].checks],
-            [FailureKind.TIMEOUT, FailureKind.REFUSAL, FailureKind.INVALID_RESPONSE],
+            [FailureKind.TIMEOUT, FailureKind.REFUSAL],
         )
         self.assertEqual(report.missed_detection.status, CheckStatus.DEFECT)
         self.assertEqual(report.missed_detection.evidence, {"reason": "A target lacks a box."})
@@ -124,7 +123,7 @@ class AuditTests(unittest.TestCase):
         adapter = MissingAdapter()
         report = self.run_audit([self.detection], adapter)
         self.assertEqual(report.status, ReportStatus.FAILED)
-        self.assertEqual(len(adapter.tasks), 4)
+        self.assertEqual(len(adapter.tasks), 3)
         self.assertEqual(report.missed_detection.failure.kind, FailureKind.MISSING_RESULT)
         empty_report = self.run_audit([], adapter)
         self.assertEqual(empty_report.status, ReportStatus.FAILED)

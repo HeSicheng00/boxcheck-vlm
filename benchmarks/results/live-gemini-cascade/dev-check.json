@@ -1,0 +1,8 @@
+{
+  "sample_count": 48,
+  "valid": 48,
+  "flagged_at_0.80": 11,
+  "good_boxes_flagged": 0,
+  "defect_threshold": 0.8,
+  "auto_pass": false
+}

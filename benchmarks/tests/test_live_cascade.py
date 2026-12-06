@@ -1,84 +1,77 @@
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from benchmarks.live_cascade import Journal, RunStopped, lock_directory, read_journal, route, stages_for
-from benchmarks.live_report import outcome, summarize
-from benchmarks.visverify import parse_response, request_payload
+from benchmarks.live_cascade import DEFAULT_MANIFEST, Journal, RunStopped, benchmark_samples, read_journal
+from benchmarks.live_report import route_rows, summarize
+from boxcheck import providers
+from boxcheck.coco_audit import STAGE_ESTIMATES
 
 
-class LiveCascadeTests(unittest.TestCase):
-    def test_single_question_keeps_criterion_and_accepts_one_answer(self):
-        sample = {"proposed_class": "car", "class_description": "", "image_mime": "image/jpeg"}
-        payload = request_payload(sample, b"crop", "openai", arms=("criteria",))
-        self.assertEqual([item["name"] for item in payload["questions"]], ["criteria"])
-        response = {"answers": [{"type": "predicate", "name": "criteria", "probability": .8}]}
-        result = parse_response(response, "openai", arms=("criteria",))
-        self.assertEqual(result["errors"], {})
-        self.assertEqual(route(result), "luna_high_defect")
-        result["scores"]["criteria"]["p_defect"] = .79
-        self.assertEqual(route(result), "review")
-        self.assertEqual(route({"request_error": "timeout"}), "luna_failed")
+class BenchmarkTests(unittest.TestCase):
+    def test_fixed_sample_and_budget(self):
+        _, dev, test = benchmark_samples(DEFAULT_MANIFEST)
+        self.assertEqual(Counter(row["family"] for row in dev),
+                         {"correct": 4, "class_swap": 1, "geometry": 1, "wrong_target": 1, "mixed": 1})
+        self.assertEqual(len({row["photo_key"] for row in dev + test}), 328)
+        self.assertLess(328 * sum(STAGE_ESTIMATES.values()), 10)
 
-    def test_pair_alternates_order_and_modes_are_independent(self):
-        self.assertEqual(stages_for("paired", "test", 0), ("luna", "fallback", "baseline"))
-        self.assertEqual(stages_for("paired", "test", 1), ("baseline", "luna", "fallback"))
-        self.assertEqual(stages_for("terra", "test", 1), ("baseline",))
-        self.assertEqual(stages_for("luna-terra", "dev", 1), ("luna",))
+    def test_providers_share_questions_and_keep_truth_local(self):
+        sample = {"proposed_class": "car", "class_description": "", "image_mime": "image/jpeg",
+                  "expected_defect": True, "error_type": "class_swap_random"}
+        for stage in ("luna", "gemini"):
+            payload = providers.decision_payload(stage, sample, b"crop")
+            questions = payload["questions"]
+            actual = (dict((row["name"], row["instructions"]) for row in questions) if stage == "luna"
+                      else {name: row["instructions"] for name, row in questions.items()})
+            self.assertEqual(actual, providers.BOX_QUESTIONS)
+            self.assertNotIn("class_swap_random", str(payload))
+            self.assertNotIn("expected_defect", str(payload))
 
-    def test_journal_resume_skips_completed_and_unconfirmed_requests(self):
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / "requests.jsonl"
-            journal = Journal(path)
-            sender = Mock(return_value={"defect": False, "usage": {"input_tokens": 100, "output_tokens": 10}})
-            journal.call("done", "baseline", sender)
-            journal.append({"event": "started", "id": "interrupted", "stage": "luna"})
+    def test_gemini_noul_and_terra_booleans_have_distinct_contracts(self):
+        decision = providers.parse_decision({
+            "answers": {"identity": {"type": "noul", "noul": .8, "confidence": .1}, "fit": {"type": "refusal"}},
+            "usage": {"total_input_tokens": 600},
+        }, "gemini")
+        self.assertEqual(providers.defect_flags(decision), ("identity",))
+        self.assertEqual(decision["errors"], {"fit": "refusal"})
+        self.assertAlmostEqual(providers.gemini_input_cost(decision["usage"]), .00006)
+        for text in ('{"identity": false, "fit": true}', '{"identity": false}', '{"identity": true, "fit": 1}'):
+            response = providers.parse_response({
+                "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+            })
+            if text == '{"identity": false, "fit": true}':
+                self.assertEqual(response["checks"], {"identity": False, "fit": True})
+            else:
+                self.assertEqual(response["error"], "invalid_verdict")
+
+    def test_journal_resumes_and_stops_with_charge_reservation(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "requests.jsonl"
+            log = Journal(path)
+            sender = Mock(return_value={"usage": {"total_input_tokens": 200}})
+            log.call("done", "gemini", sender)
+            log.append({"id": "uncertain", "stage": "luna", "event": "started"})
             resumed = Journal(path)
-            self.assertIs(resumed.call("done", "baseline", sender)["defect"], False)
-            self.assertEqual(resumed.call("interrupted", "luna", sender)["error"], "interrupted")
+            resumed.call("done", "gemini", sender)
+            self.assertEqual(resumed.call("uncertain", "luna", sender)["error"], "interrupted")
             sender.assert_called_once()
+            with patch("benchmarks.live_cascade.RUN_CAP", .001), self.assertRaises(RunStopped):
+                resumed.call("blocked", "terra", sender)
+            self.assertNotIn(("blocked", "terra"), read_journal(path))
 
-    def test_fatal_failure_stops_without_resending_and_is_persisted(self):
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / "requests.jsonl"
-            journal = Journal(path)
-            with self.assertRaises(RunStopped):
-                journal.call("sample", "luna", lambda: {"request_error": "http_429"})
-            sender = Mock()
-            with self.assertRaises(RunStopped):
-                journal.call("other", "luna", sender)
-            sender.assert_not_called()
-            self.assertEqual(read_journal(path)["sample", "luna"]["request_error"], "http_429")
-
-    def test_budget_stops_before_writing_or_sending_an_attempt(self):
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / "requests.jsonl"
-            sender = Mock()
-            with patch("benchmarks.live_cascade.RUN_LIMIT_USD", .001), self.assertRaises(RunStopped):
-                Journal(path).call("sample", "fallback", sender)
-            sender.assert_not_called()
-            self.assertFalse(path.exists())
-
-    def test_output_lock_excludes_another_run_and_releases(self):
-        with TemporaryDirectory() as temp:
-            directory = Path(temp)
-            with lock_directory(directory):
-                with self.assertRaises(RunStopped), lock_directory(directory):
-                    self.fail("Acquired an already held output lock.")
-            with lock_directory(directory):
-                self.assertTrue((directory / ".running").exists())
-
-    def test_fallback_cost_and_latency_exclude_paired_baseline(self):
-        sample = {"id": "a", "expected_defect": True, "family": "geometry", "error_type": "box_off"}
-        log = {
-            ("a", "luna"): {"elapsed_ms": 100, "usage": {"input_tokens": 100}, "request_error": "timeout"},
-            ("a", "fallback"): {"elapsed_ms": 700, "error": "refusal", "usage": {"input_tokens": 100, "output_tokens": 30}},
-            ("a", "baseline"): {"elapsed_ms": 900, "defect": True},
+    def test_report_replays_with_shared_terra_call(self):
+        samples = [{"id": "a", "expected_defect": True, "family": "geometry", "error_type": "box_off"}]
+        results = {
+            ("a", "luna"): {"scores": {"fit": {"p_defect": .8}}, "usage": {"input_tokens": 100}},
+            ("a", "gemini"): {"scores": {}, "usage": {"total_input_tokens": 100}},
+            ("a", "terra"): {"checks": {"identity": False, "fit": True},
+                            "usage": {"input_tokens": 100, "output_tokens": 20}},
         }
-        item = outcome(sample, log, "luna-terra")
-        self.assertEqual((item["route"], item["verdict"], item["elapsed_ms"]), ("luna_failed", "unresolved", 800))
-        result = summarize([item])
-        self.assertEqual(result["conservative_missed_defects"], 1)
-        self.assertEqual(result["stage_calls"], {"luna": 1, "fallback": 1})
-        self.assertAlmostEqual(result["cost"]["known_list_price_usd"], .00026)
+        luna = summarize(route_rows(samples, results, "luna-terra"))
+        gemini = summarize(route_rows(samples, results, "gemini-terra"))
+        self.assertEqual((luna["terra_calls"], luna["correct"]), (0, 1))
+        self.assertEqual((gemini["terra_calls"], gemini["correct"]), (1, 1))
+        self.assertAlmostEqual(gemini["cost"]["known_usd"], .00021)

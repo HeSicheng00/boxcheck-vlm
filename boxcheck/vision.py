@@ -8,7 +8,9 @@ from PIL import Image, ImageDraw, ImageFont
 from .types import NumberedDetection, PixelBounds
 
 
-def crop_view(image: Image.Image, bounds: PixelBounds, *, padding: float = 0.1) -> tuple[bytes, PixelBounds]:
+def crop_view(
+    image: Image.Image, bounds: PixelBounds, *, padding: float = 0.1, outline: bool = False
+) -> tuple[bytes, PixelBounds]:
     left, top, right, bottom = bounds
     horizontal = ceil((right - left) * padding)
     vertical = ceil((bottom - top) * padding)
@@ -17,6 +19,10 @@ def crop_view(image: Image.Image, bounds: PixelBounds, *, padding: float = 0.1) 
     crop_bottom = min(image.height, bottom + vertical)
     crop = image.crop((crop_left, crop_top, crop_right, crop_bottom))
     relative_box = (left - crop_left, top - crop_top, right - crop_left, bottom - crop_top)
+    if outline:
+        x0, y0, x1, y1 = relative_box
+        width = min(x1 - x0, y1 - y0, max(2, min(crop.size) // 140))
+        ImageDraw.Draw(crop).rectangle((x0, y0, x1 - 1, y1 - 1), outline="#ffce36", width=width)
     return _png_bytes(crop), relative_box
 
 

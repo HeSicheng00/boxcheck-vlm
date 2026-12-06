@@ -9,3 +9,4 @@ __pycache__/
 /audit-report/
 /benchmarks/.cache/
 /benchmarks/results/*/.running
+/benchmarks/results/*/.run.lock

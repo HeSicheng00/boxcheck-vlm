@@ -1,8 +1,7 @@
-"""Run the live, optional Luna → Terra benchmark on new VisVerify-Bench crops."""
+"""Measure the two box checks and replay both cascades on a fixed benchmark."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -13,54 +12,18 @@ from threading import Event, Lock
 from PIL import Image
 import requests
 
-from benchmarks import terra
-from benchmarks.live_samples import SIZES, prepare
-from benchmarks.summarize import DEFECT_THRESHOLD, score
-from benchmarks.visverify import (
-    OPENAI_CONTEXT_LIMIT, OPENAI_MODEL, class_context, load_benchmark_env, openai_input_cost,
-    read_json, read_sample_image, score_sample, write_json,
-)
+from benchmarks.visverify import load_benchmark_env, read_json, read_sample_image, write_json
+from boxcheck import providers
+from boxcheck.coco_audit import FATAL, HARD_LIMITS, INPUT_RESERVE, MODEL_IDS, RUN_CAP, STAGE_ESTIMATES, input_tokens, run_lock, stage_cost
 
-INPUT_RESERVE = 4096
-WORKERS = 4
-RUN_LIMIT_USD = 10.0
-LUNA_HARD_USD = OPENAI_CONTEXT_LIMIT * 0.20 / 1_000_000
-TERRA_HARD_USD = (OPENAI_CONTEXT_LIMIT * 2 + terra.MAX_OUTPUT_TOKENS * 7.5) / 1_000_000
-FATAL_ERRORS = {"http_400", "http_401", "http_402", "http_403", "http_404", "http_429"}
 ROOT = Path(__file__).resolve().parent
+DEFAULT_MANIFEST = ROOT / "results/live-cascade/manifest.json"
+MANIFEST_SHA256 = "832b483f78f73f9d3727a305dddea304ed1e4fb074d0b788f2b307db471267e9"
+WORKERS = 4
 
 
 class RunStopped(RuntimeError):
     pass
-
-
-def route(luna):
-    probability = score(luna, "criteria")
-    if probability is None:
-        return "luna_failed"
-    return "luna_high_defect" if probability >= DEFECT_THRESHOLD else "review"
-
-
-def stages_for(mode, split, index):
-    if split == "dev":
-        return ("luna",)
-    cascade = ("luna", "fallback")
-    if mode == "luna-terra":
-        return cascade
-    if mode == "terra":
-        return ("baseline",)
-    return (*cascade, "baseline") if index % 2 == 0 else ("baseline", *cascade)
-
-
-def stage_price(stage, row):
-    usage = row.get("usage", {})
-    if not isinstance(usage, dict):
-        return None
-    return openai_input_cost(usage) if stage == "luna" else terra.list_price(usage)
-
-
-def hard_price(stage):
-    return LUNA_HARD_USD if stage == "luna" else TERRA_HARD_USD
 
 
 def read_journal(path):
@@ -88,8 +51,8 @@ class Journal:
         self.stop = Event()
         self.reserved = 0.0
         for (_, stage), row in self.outcomes.items():
-            price = stage_price(stage, row)
-            self.reserved += hard_price(stage) if price is None else price
+            price = stage_cost(stage, row)
+            self.reserved += HARD_LIMITS[stage] if price is None else price
 
     def append(self, event):
         with self.path.open("a", encoding="utf-8") as output:
@@ -99,13 +62,13 @@ class Journal:
 
     def call(self, identifier, stage, send):
         key = identifier, stage
-        ceiling = hard_price(stage)
+        ceiling = HARD_LIMITS[stage]
         with self.lock:
             if self.stop.is_set():
                 raise RunStopped("The run is paused.")
             if key in self.outcomes:
                 return self.outcomes[key]
-            if self.reserved + ceiling > RUN_LIMIT_USD:
+            if self.reserved + ceiling > RUN_CAP:
                 self.stop.set()
                 raise RunStopped("Another request could exceed the run's $10 budget.")
             self.append({"event": "started", "id": identifier, "stage": stage})
@@ -114,177 +77,109 @@ class Journal:
         with self.lock:
             self.append({"event": "finished", "id": identifier, "stage": stage, "result": result})
             self.outcomes[key] = result
-            price = stage_price(stage, result)
+            price = stage_cost(stage, result)
             if price is not None:
                 self.reserved += price - ceiling
-            usage = result.get("usage")
-            tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
-            if (result.get("error") in FATAL_ERRORS or result.get("request_error") in FATAL_ERRORS
-                    or (type(tokens) is int and tokens > INPUT_RESERVE)):
+            tokens = input_tokens(stage, result)
+            if result.get("error") in FATAL or (type(tokens) is int and tokens > INPUT_RESERVE):
                 self.stop.set()
                 raise RunStopped(f"Check the recorded API error or usage for {identifier}/{stage} before continuing.")
         return result
 
 
-@contextmanager
-def lock_directory(directory):
-    path = directory / ".running"
-    # Keep the lock file between invocations so every process locks the same inode.
-    with path.open("a+b") as lock:
-        if lock.tell() == 0:
-            lock.write(b"\0")
-            lock.flush()
-        lock.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise RunStopped("Another live cascade invocation holds this output directory.") from exc
-        yield
+def benchmark_samples(path):
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    if sha256(raw).hexdigest() != MANIFEST_SHA256:
+        raise ValueError("The evaluation requires the published VisVerify-Bench manifest.")
+    samples = json.loads(raw)["samples"]
+    dev = [row for row in samples if row["split"] == "dev"]
+    smoke = [row for row in dev if row["family"] == "correct"][:4]
+    smoke.extend(next(row for row in dev if row["family"] == family)
+                 for family in ("class_swap", "geometry", "wrong_target", "mixed"))
+    test = [row for row in samples if row["split"] == "test"]
+    return raw, smoke, test
 
 
-def stage_senders(session, key, sample, image):
-    def luna():
-        return score_sample(session, key, sample, image, "openai", arms=("criteria",))
-
-    def review():
-        return terra.request_verdict(session, key, sample, image)
-
-    return {"luna": luna, "fallback": review, "baseline": review}
-
-
-def validate_image(sample, data):
-    with Image.open(BytesIO(data)) as image:
-        if max(image.size) > terra.IMAGE_DIMENSION_LIMIT:
-            raise ValueError(f"Crop exceeds the budgeted dimensions for {sample['id']}.")
-    prompt = class_context(sample) + terra.QUESTION + json.dumps(terra.FORMAT)
-    if len(prompt.encode("utf-8")) > 2048:
-        raise ValueError(f"Text exceeds the budgeted length for {sample['id']}.")
-
-
-def preflight(samples, cache):
-    expected = {split: sum(sample["split"] == split for sample in samples) for split in SIZES}
-    if expected != SIZES or len(samples) != sum(SIZES.values()):
-        raise ValueError("Expected the frozen 48/320 live sample.")
-    if len({sample["id"] for sample in samples}) != len(samples) or len({sample["photo_key"] for sample in samples}) != len(samples):
-        raise ValueError("The live sample repeats an ID or photo.")
+def run(directory, cache, manifest):
+    raw, smoke, test = benchmark_samples(manifest)
+    samples = smoke + test
+    estimate = len(samples) * sum(STAGE_ESTIMATES.values())
+    if estimate > RUN_CAP:
+        raise RunStopped("The conservative whole-run estimate exceeds the $10 limit.")
+    print(f"Whole-run conservative estimate: USD {estimate:.4f}; zero retries.", flush=True)
     packed = {}
     for sample in samples:
         data = read_sample_image(sample, cache)
-        validate_image(sample, data)
+        with Image.open(BytesIO(data)) as image:
+            if max(image.size) > providers.IMAGE_DIMENSION_LIMIT:
+                raise ValueError(f"Image exceeds the budgeted dimensions for {sample['id']}.")
+        if len(providers.class_context(sample).encode("utf-8")) > 1024:
+            raise ValueError(f"Class context exceeds the budgeted length for {sample['id']}.")
         packed[sample["id"]] = data
-    luna = len(samples) * INPUT_RESERVE * 0.20
-    terra_bound = 2 * SIZES["test"] * (INPUT_RESERVE * 2 + terra.MAX_OUTPUT_TOKENS * 7.5)
-    estimate = (luna + terra_bound) / 1_000_000
-    if estimate > RUN_LIMIT_USD:
-        raise ValueError("The estimated cost exceeds $10.")
-    print(f"Whole-run conservative estimate: USD {estimate:.4f}; zero retries.", flush=True)
-    return packed
-
-
-def run(directory, cache, split, mode, limit):
-    manifest_path = directory / "manifest.json"
-    samples = read_json(manifest_path)["samples"]
-    protocol = {
-        "manifest_sha256": sha256(manifest_path.read_bytes()).hexdigest(),
-        "luna_model": OPENAI_MODEL, "terra_model": terra.MODEL, "criteria_prompt": terra.QUESTION,
-        "luna_question_count": 1, "defect_threshold": DEFECT_THRESHOLD, "auto_pass": False,
-        "terra_reasoning": "low", "terra_max_output_tokens": terra.MAX_OUTPUT_TOKENS,
-        "max_concurrent_samples": WORKERS,
-    }
-    path = directory / "protocol.json"
-    if path.exists() and read_json(path) != protocol:
-        raise ValueError("The protocol changed. Use a separate run directory.")
-    if split == "test" and mode != "terra" and not (directory / "dev-check.json").exists():
-        raise ValueError("Complete the single-question dev check before running the live cascade.")
     load_benchmark_env()
-    key = os.getenv("OPENAI_API_KEY")
-    if not key:
-        raise ValueError("OPENAI_API_KEY is missing.")
-    cache.mkdir(parents=True, exist_ok=True)
-    with lock_directory(directory):
-        packed = preflight(samples, cache)
-        write_json(path, protocol)
+    keys = {stage: os.getenv("GEMINI_API_KEY" if stage == "gemini" else "OPENAI_API_KEY")
+            for stage in MODEL_IDS}
+    if not all(keys.values()):
+        raise ValueError("OPENAI_API_KEY and GEMINI_API_KEY are required.")
+    directory.mkdir(parents=True, exist_ok=True)
+    protocol = {
+        "manifest_sha256": MANIFEST_SHA256, "models": MODEL_IDS, "questions": providers.BOX_QUESTIONS,
+        "defect_threshold": providers.DEFECT_THRESHOLD, "terra_schema": providers.FORMAT,
+        "terra_max_output_tokens": providers.MAX_OUTPUT_TOKENS, "terra_reasoning": "low",
+        "dev_smoke_ids": [row["id"] for row in smoke],
+        "concurrent_samples": WORKERS, "automatic_retries": 0,
+        "cascade_estimation": "replay routing against shared live Terra checks",
+    }
+    with run_lock(directory):
+        protocol_path = directory / "protocol.json"
+        if protocol_path.exists() and read_json(protocol_path) != protocol:
+            raise ValueError("The evaluation protocol differs. Use a new output directory.")
+        write_json(protocol_path, protocol)
+        (directory / "manifest.json").write_bytes(raw)
         journal = Journal(directory / "requests.jsonl")
-        planned = [(index, sample) for index, sample in enumerate(sample for sample in samples if sample["split"] == split)]
+        remaining = {(row["id"], stage) for row in samples for stage in MODEL_IDS} - journal.outcomes.keys()
+        if journal.reserved + sum(STAGE_ESTIMATES[stage] for _, stage in remaining) > RUN_CAP:
+            raise RunStopped("Recorded spend plus the remaining reserve exceeds the run budget.")
 
-        def needs_request(item):
-            index, sample = item
-            identifier = sample["id"]
-            luna = journal.outcomes.get((identifier, "luna"))
-            return any(
-                (identifier, stage) not in journal.outcomes for stage in stages_for(mode, split, index)
-                if stage != "fallback" or luna is None or route(luna) != "luna_high_defect"
-            )
-
-        def work(item):
-            index, sample = item
-            identifier = sample["id"]
-            luna = journal.outcomes.get((identifier, "luna"), {})
+        def work(sample):
             with requests.Session() as session:
-                senders = stage_senders(session, key, sample, packed[identifier])
-                for stage in stages_for(mode, split, index):
-                    if stage == "fallback" and route(luna) == "luna_high_defect":
-                        continue
-                    result = journal.call(identifier, stage, senders[stage])
-                    if stage == "luna":
-                        luna = result
+                for stage in MODEL_IDS:
+                    journal.call(sample["id"], stage, lambda: providers.request_stage(
+                        session, keys[stage], stage, sample, packed[sample["id"]],
+                    ))
 
-        pending = [item for item in planned if needs_request(item)][:limit]
-        print(f"{split}/{mode}: {len(pending)} samples with pending stages.", flush=True)
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for index, _ in enumerate(pool.map(work, pending), 1):
-                if index % 16 == 0 or index == len(pending):
-                    print(f"{split}/{mode}: {index}/{len(pending)} samples processed.", flush=True)
-        if split == "dev" and all((sample["id"], "luna") in journal.outcomes for _, sample in planned):
-            run_dev_check(directory, [sample for _, sample in planned], journal.outcomes)
+        def run_split(label, rows):
+            pending = [row for row in rows if any((row["id"], stage) in remaining for stage in MODEL_IDS)]
+            print(f"{label}: {len(pending)} pending boxes.", flush=True)
+            with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+                for index, _ in enumerate(pool.map(work, pending), 1):
+                    if index % 16 == 0 or index == len(pending):
+                        print(f"{label}: {index}/{len(pending)} boxes processed.", flush=True)
 
-
-def run_dev_check(directory, samples, outcomes):
-    valid = high = wrong_flags = 0
-    for sample in samples:
-        result = outcomes[sample["id"], "luna"]
-        valid += score(result, "criteria") is not None
-        if route(result) == "luna_high_defect":
-            high += 1
-            wrong_flags += not sample["expected_defect"]
-    data = {"sample_count": len(samples), "valid": valid, "flagged_at_0.80": high,
-            "good_boxes_flagged": wrong_flags, "defect_threshold": DEFECT_THRESHOLD, "auto_pass": False}
-    print(f"Development check: {valid}/{len(samples)} valid; {high} direct defect flags, {wrong_flags} on good boxes.", flush=True)
-    if valid != len(samples):
-        raise RunStopped("The development calls had missing verdicts. Check the journal before the held-out run.")
-    write_json(directory / "dev-check.json", data)
+        run_split("dev", smoke)
+        valid = {
+            stage: sum(set(journal.outcomes[row["id"], stage].get("checks" if stage == "terra" else "scores", {}))
+                       == providers.BOX_QUESTIONS.keys() for row in smoke)
+            for stage in MODEL_IDS
+        }
+        print(f"Development check: {valid}", flush=True)
+        if any(count != len(smoke) for count in valid.values()):
+            raise RunStopped("Development requests did not all return both valid checks. Inspect the journal.")
+        write_json(directory / "dev-check.json", valid)
+        run_split("test", test)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=ROOT / ".cache")
-    commands = parser.add_subparsers(dest="command", required=True)
-    prepare_args = commands.add_parser("prepare")
-    prepare_args.add_argument("--historical", type=Path, default=ROOT / "results")
-    run_args = commands.add_parser("run")
-    run_args.add_argument("split", choices=tuple(SIZES))
-    run_args.add_argument("--mode", choices=("luna-terra", "terra", "paired"), default="luna-terra")
-    run_args.add_argument("--limit", type=int)
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     args = parser.parse_args()
     try:
-        if args.command == "prepare":
-            prepare(args.output, args.cache, args.historical)
-        else:
-            if args.limit is not None and args.limit < 1:
-                parser.error("--limit must be positive.")
-            if args.split == "dev" and args.mode != "luna-terra":
-                parser.error("The development check only runs single-question Luna.")
-            run(args.output, args.cache, args.split, args.mode, args.limit)
+        args.cache.mkdir(parents=True, exist_ok=True)
+        run(args.output, args.cache, args.manifest)
     except (RunStopped, OSError, ValueError, requests.RequestException) as exc:
-        parser.exit(1, f"Live cascade stopped: {exc}\n")
+        parser.exit(1, f"Benchmark stopped: {exc}\n")
 
 
 if __name__ == "__main__":

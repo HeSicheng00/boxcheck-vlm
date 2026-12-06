@@ -10,11 +10,11 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from . import coco, demo, providers
-from .coco_audit import RUN_CAP, estimate, model_case, run_items, run_lock
+from .coco_audit import DECISION_STAGES, MODEL_IDS, RUN_CAP, estimate, model_case, run_items, run_lock
 from .report import write_report
 
 
-def credentials():
+def credentials(mode):
     try:
         import requests
         from dotenv import load_dotenv
@@ -23,10 +23,15 @@ def credentials():
     workspace = next((parent for parent in (Path.cwd(), *Path.cwd().parents) if (parent / ".env").is_file()), None)
     if workspace is not None:
         load_dotenv(workspace / ".env", override=False)
-    key = os.getenv("OPENAI_API_KEY")
-    if not key:
-        raise ValueError("Set OPENAI_API_KEY in the environment or workspace .env.")
-    return requests.Session(), key
+    stages = ("terra", DECISION_STAGES[mode]) if mode in DECISION_STAGES else ("terra",)
+    keys = {}
+    for stage in stages:
+        name = "GEMINI_API_KEY" if stage == "gemini" else "OPENAI_API_KEY"
+        key = os.getenv(name)
+        if not key:
+            raise ValueError(f"Set {name} in the environment or repository .env.")
+        keys[stage] = key
+    return requests.Session(), keys
 
 
 def audit(annotations, images, mode, output, *, predictions=None, rules=None, max_images=None,
@@ -47,15 +52,16 @@ def audit(annotations, images, mode, output, *, predictions=None, rules=None, ma
             return 0
 
         identity = {"mode": mode, "batch": batch, "mock": mock_results, "cases": cases,
-                    "models": [providers.OPENAI_MODEL, providers.MODEL], "threshold": providers.DEFECT_THRESHOLD}
+                    "models": MODEL_IDS, "questions": providers.BOX_QUESTIONS, "schema": providers.FORMAT,
+                    "threshold": providers.DEFECT_THRESHOLD, "max_output_tokens": providers.MAX_OUTPUT_TOKENS}
         fingerprint = sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         output.mkdir(parents=True, exist_ok=True)
         with run_lock(output):
             if (output / "index.html").exists() and not (output / ".audit.sqlite3").exists():
                 raise ValueError("The output directory already contains another report.")
-            session, key = credentials() if cases else (nullcontext(), None)
+            session, keys = credentials(mode) if cases else (nullcontext(), None)
             with session:
-                bill, stopped = run_items(batch, mode, work, output, fingerprint, cases, mock_results or {}, session, key)
+                bill, stopped = run_items(batch, mode, work, output, fingerprint, cases, mock_results or {}, session, keys)
             shutil.copytree(assets, output / "assets", dirs_exist_ok=True)
             write_report(output, batch, mode, bill, stopped)
             print(f"Open {output / 'index.html'}", flush=True)
@@ -80,7 +86,7 @@ def main(argv=None):
         audit_parser.add_argument(f"--{option}", type=Path, required=True)
     audit_parser.add_argument("--predictions", type=Path)
     audit_parser.add_argument("--rules", type=Path)
-    audit_parser.add_argument("--mode", choices=("mock", "terra", "luna-terra"), required=True)
+    audit_parser.add_argument("--mode", choices=("mock", "terra", *DECISION_STAGES), required=True)
     audit_parser.add_argument("--max-images", type=positive_int)
     audit_parser.add_argument("--max-boxes", type=positive_int)
     audit_parser.add_argument("--dry-run", action="store_true")

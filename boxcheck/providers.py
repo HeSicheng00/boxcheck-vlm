@@ -1,7 +1,10 @@
-"""Shared OpenAI request formats used by the CLI and the benchmark."""
+"""Decision and VLM provider requests for box audits."""
+
 import base64
 import json
 import time
+
+from .questions import BOX_QUESTIONS
 
 OPENAI_MODEL = "gpt-6-luna"
 OPENAI_DECISIONS_API = "https://api.openai.com/v1/decisions"
@@ -9,56 +12,35 @@ OPENAI_CONTEXT_LIMIT = 1_050_000
 OPENAI_LONG_CONTEXT = 272_000
 USD_PER_TOKEN = 0.10 / 1_000_000
 DEFECT_THRESHOLD = .80
-QUESTION = "Does the proposed object-detection annotation have a defect?"
-QUESTIONS = {
-    "baseline": {"type": "noul", "instructions": QUESTION},
-    "criteria": {
-        "type": "noul",
-        "instructions": QUESTION,
-        "criteria": {
-            "true_description": (
-                "The outlined box marks background, targets a different object or instance than the proposed class, "
-                "or visibly cuts off a substantial part of the target's visible extent, is shifted away from it, "
-                "or encloses substantial unnecessary space. Judge the outlined region, not other objects in the crop."
-            ),
-            "false_description": (
-                "The outlined box identifies an instance of the proposed class and reasonably encloses its visible "
-                "extent. Accept minor edge differences. Ignore off-box objects unless they show that the box is "
-                "misplaced. Do not infer unseen parts behind occlusion or beyond the image edge."
-            ),
-        },
-    },
-}
+GEMINI_MODEL = "gemini-decision-1"
+GEMINI_DECISIONS_API = "https://generativelanguage.googleapis.com/v1beta/decisions"
+GEMINI_CONTEXT_LIMIT = 262_144
 
 MODEL = "gpt-6.1-terra"
 ENDPOINT = "https://api.openai.com/v1/responses"
-MAX_OUTPUT_TOKENS = 256
+MAX_OUTPUT_TOKENS = 384
 IMAGE_DIMENSION_LIMIT = 1024
-ESTIMATED_INPUT_CEILING = 20_000
 FORMAT = {
     "type": "json_schema", "name": "box_verdict", "strict": True,
     "schema": {
-        "type": "object", "properties": {"defect": {"type": "boolean"}},
-        "required": ["defect"], "additionalProperties": False,
+        "type": "object", "properties": {name: {"type": "boolean"} for name in BOX_QUESTIONS},
+        "required": list(BOX_QUESTIONS), "additionalProperties": False,
     },
 }
 
 
 def class_context(sample):
-    return (
+    text = (
         f"Proposed class: {sample['proposed_class']}\n"
         f"Class definition: {sample['class_description'] or 'No additional definition provided.'}"
     )
+    guidelines = sample.get("guidelines")
+    return f"{text}\nProject annotation guidelines: {guidelines}" if guidelines else text
 
 
-def openai_questions():
-    criteria = QUESTIONS["criteria"]["criteria"]
-    return [
-        {"type": "predicate", "name": "baseline", "instructions": QUESTION},
-        {"type": "predicate", "name": "criteria", "instructions": (
-            f"{QUESTION}\n\nYes: {criteria['true_description']}\nNo: {criteria['false_description']}"
-        )},
-    ]
+def gemini_input_cost(usage):
+    tokens = usage.get("total_input_tokens")
+    return tokens * USD_PER_TOKEN if type(tokens) is int and tokens >= 0 else None
 
 
 def openai_input_cost(usage):
@@ -77,7 +59,7 @@ def openai_input_cost(usage):
 
 
 def payload(sample, image):
-    question = sample.get("question", openai_questions()[1]["instructions"])
+    question = "\n\n".join(f"{name}: {prompt}" for name, prompt in BOX_QUESTIONS.items())
     data = base64.b64encode(image).decode("ascii")
     return {
         "model": MODEL, "store": False, "service_tier": "default",
@@ -104,8 +86,10 @@ def parse_response(body):
         decoded = json.loads("".join(part["text"] for part in parts if part.get("type") == "output_text"))
     except (ValueError, KeyError, TypeError):
         return {**result, "error": "invalid_verdict"}
-    if isinstance(decoded, dict) and set(decoded) == {"defect"} and type(decoded["defect"]) is bool:
-        return {**result, "defect": decoded["defect"]}
+    if isinstance(decoded, dict) and set(decoded) == BOX_QUESTIONS.keys() and all(
+        type(value) is bool for value in decoded.values()
+    ):
+        return {**result, "checks": decoded}
     return {**result, "error": "invalid_verdict"}
 
 
@@ -114,6 +98,8 @@ def list_price(usage):
     if any(type(value) is not int or value < 0 for value in (input_tokens, output_tokens)):
         return None
     details = usage.get("input_tokens_details") or {}
+    if not isinstance(details, dict):
+        return None
     cached = details.get("cached_tokens", 0)
     writes = details.get("cache_write_tokens", 0)
     if any(type(value) is not int or value < 0 for value in (cached, writes)) or cached + writes > input_tokens:
@@ -126,70 +112,91 @@ def list_price(usage):
     return (price_input + price_output) / 1_000_000
 
 
-def request_verdict(session, key, sample, image):
+def decision_payload(stage, sample, image):
+    encoded = base64.b64encode(image).decode("ascii")
+    mime = sample["image_mime"]
+    context = class_context(sample)
+    if stage == "gemini":
+        return {
+            "model": GEMINI_MODEL,
+            "input": [{"type": "image", "data": encoded, "mime_type": mime, "resolution": "high"},
+                      {"type": "text", "text": context}],
+            "questions": {name: {"type": "noul", "instructions": prompt} for name, prompt in BOX_QUESTIONS.items()},
+        }
+    return {
+        "model": OPENAI_MODEL,
+        "input": [{"role": "user", "content": [
+            {"type": "input_image", "image_url": f"data:{mime};base64,{encoded}", "detail": "high"},
+            {"type": "input_text", "text": context},
+        ]}],
+        "questions": [{"type": "predicate", "name": name, "instructions": prompt}
+                      for name, prompt in BOX_QUESTIONS.items()],
+        "prompt_cache_options": {"mode": "explicit"},
+    }
+
+
+def parse_decision(body, stage):
+    answers = body.get("answers")
+    if stage == "luna" and isinstance(answers, list):
+        indexed = {}
+        for answer in answers:
+            if isinstance(answer, dict) and isinstance(answer.get("name"), str):
+                name = answer["name"]
+                indexed[name] = {"type": "duplicate"} if name in indexed else answer
+        answers = indexed
+    if not isinstance(answers, dict):
+        answers = {}
+    kind, field = ("noul", "noul") if stage == "gemini" else ("predicate", "probability")
+    scores, errors = {}, {}
+    for name in BOX_QUESTIONS:
+        answer = answers.get(name)
+        if answer is None:
+            errors[name] = "missing_answer"
+            continue
+        answer_type = answer.get("type") if isinstance(answer, dict) else None
+        if answer_type in ("refusal", "duplicate"):
+            errors[name] = answer_type
+            continue
+        value = answer.get(field) if answer_type == kind else None
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            errors[name] = "invalid_probability"
+            continue
+        scores[name] = {"p_defect": value, "confidence": answer.get("confidence")}
+    return {"model": body.get("model"), "usage": body.get("usage") or {}, "scores": scores, "errors": errors}
+
+
+def defect_flags(decision):
+    return tuple(name for name, result in decision.get("scores", {}).items()
+                 if result["p_defect"] >= DEFECT_THRESHOLD)
+
+
+def request_stage(session, key, stage, sample, image):
     import requests
 
+    url, headers = {
+        "terra": (ENDPOINT, {"Authorization": f"Bearer {key}"}),
+        "luna": (OPENAI_DECISIONS_API, {"Authorization": f"Bearer {key}"}),
+        "gemini": (GEMINI_DECISIONS_API, {"x-goog-api-key": key}),
+    }[stage]
     start = time.perf_counter()
+    body = payload(sample, image) if stage == "terra" else decision_payload(stage, sample, image)
     try:
-        response = session.post(
-            ENDPOINT, json=payload(sample, image), headers={"Authorization": f"Bearer {key}"},
-            timeout=(10, 60), allow_redirects=False,
-        )
-        if response.status_code != 200:
+        response = session.post(url, json=body, headers=headers, timeout=(10, 60 if stage == "terra" else 45),
+                                allow_redirects=False)
+        if response.status_code == 200:
+            data = response.json()
+            result = parse_response(data) if stage == "terra" else parse_decision(data, stage)
+        else:
             result = {"error": f"http_{response.status_code}"}
             try:
                 error = response.json().get("error", {})
-                code = error.get("code") or error.get("type")
+                code = error.get("code") or error.get("status") or error.get("type")
                 if isinstance(code, str) and len(code) <= 64 and code.isascii() and code.replace("_", "").isalnum():
                     result["provider_status"] = code
             except (AttributeError, ValueError):
                 pass
-        else:
-            result = parse_response(response.json())
     except requests.Timeout:
         result = {"error": "timeout"}
     except (requests.RequestException, ValueError, AttributeError, TypeError):
         result = {"error": "transport_or_decode_error"}
     return {**result, "id": sample["id"], "elapsed_ms": round((time.perf_counter() - start) * 1000)}
-
-
-def request_probability(session, key, sample, image):
-    import requests
-
-    start = time.perf_counter()
-    encoded = base64.b64encode(image).decode("ascii")
-    criterion = openai_questions()[1]
-    if "question" in sample:
-        criterion["instructions"] = sample["question"]
-    body = {
-        "model": OPENAI_MODEL,
-        "input": [{"role": "user", "content": [
-            {"type": "input_image", "detail": "high", "image_url": f"data:image/jpeg;base64,{encoded}"},
-            {"type": "input_text", "text": class_context(sample)},
-        ]}],
-        "questions": [criterion], "prompt_cache_options": {"mode": "explicit"},
-    }
-    try:
-        response = session.post(OPENAI_DECISIONS_API, json=body, headers={"Authorization": f"Bearer {key}"},
-                                timeout=(10, 45), allow_redirects=False)
-        result = {"error": f"http_{response.status_code}"} if response.status_code != 200 else parse_probability(response.json())
-    except requests.Timeout:
-        result = {"error": "timeout"}
-    except (requests.RequestException, ValueError, AttributeError, TypeError):
-        result = {"error": "transport_or_decode_error"}
-    return {**result, "elapsed_ms": round((time.perf_counter() - start) * 1000)}
-
-
-def parse_probability(body):
-    provider_result = {"model": body.get("model"), "usage": body.get("usage") or {}}
-    answers = body.get("answers", [])
-    matched = [answer for answer in answers if isinstance(answer, dict) and answer.get("name") == "criteria"]
-    if len(matched) != 1:
-        return {**provider_result, "error": "missing_or_duplicate_answer"}
-    answer = matched[0]
-    if answer.get("type") == "refusal":
-        return {**provider_result, "error": "refusal"}
-    probability = answer.get("probability")
-    if answer.get("type") != "predicate" or type(probability) not in (int, float) or not 0 <= probability <= 1:
-        return {**provider_result, "error": "invalid_probability"}
-    return {**provider_result, "p_defect": probability}

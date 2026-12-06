@@ -1,4 +1,4 @@
-"""Run or resume joint box checks and record provider stages."""
+"""Route box checks and persist each provider attempt."""
 
 from contextlib import contextmanager
 import json
@@ -7,12 +7,20 @@ import sqlite3
 
 from . import providers
 
-FATAL = {"http_400", "http_401", "http_402", "http_403", "http_404", "http_429"}
+FATAL = {"http_400", "http_401", "http_402", "http_403", "http_404", "http_413", "http_429"}
 INPUT_RESERVE = 4096
-TERRA_ESTIMATE = (INPUT_RESERVE * 2 + providers.MAX_OUTPUT_TOKENS * 7.5) / 1_000_000
-LUNA_ESTIMATE = INPUT_RESERVE * .2 / 1_000_000
-TERRA_HARD = (providers.OPENAI_CONTEXT_LIMIT * 2 + providers.MAX_OUTPUT_TOKENS * 7.5) / 1_000_000
-LUNA_HARD = providers.OPENAI_CONTEXT_LIMIT * .2 / 1_000_000
+STAGE_ESTIMATES = {
+    "terra": (INPUT_RESERVE * 2 + providers.MAX_OUTPUT_TOKENS * 7.5) / 1_000_000,
+    "luna": INPUT_RESERVE * .20 / 1_000_000,
+    "gemini": INPUT_RESERVE * providers.USD_PER_TOKEN,
+}
+HARD_LIMITS = {
+    "terra": (providers.OPENAI_CONTEXT_LIMIT * 2 + providers.MAX_OUTPUT_TOKENS * 7.5) / 1_000_000,
+    "luna": providers.OPENAI_CONTEXT_LIMIT * .20 / 1_000_000,
+    "gemini": providers.GEMINI_CONTEXT_LIMIT * providers.USD_PER_TOKEN,
+}
+DECISION_STAGES = {"luna-terra": "luna", "gemini-terra": "gemini"}
+MODEL_IDS = {"terra": providers.MODEL, "luna": providers.OPENAI_MODEL, "gemini": providers.GEMINI_MODEL}
 RUN_CAP = 10.0
 
 
@@ -24,11 +32,21 @@ def stage_cost(stage, result):
     usage = result.get("usage")
     if not isinstance(usage, dict):
         return None
-    return providers.openai_input_cost(usage) if stage == "luna" else providers.list_price(usage)
+    pricing = {"luna": providers.openai_input_cost, "gemini": providers.gemini_input_cost,
+               "terra": providers.list_price}
+    return pricing[stage](usage)
+
+
+def input_tokens(stage, result):
+    usage = result.get("usage")
+    field = "total_input_tokens" if stage == "gemini" else "input_tokens"
+    return usage.get(field) if isinstance(usage, dict) else None
 
 
 def estimate(mode, boxes):
-    return 0 if mode == "mock" else boxes * (TERRA_ESTIMATE + (LUNA_ESTIMATE if mode == "luna-terra" else 0))
+    if mode == "mock":
+        return 0
+    return boxes * (STAGE_ESTIMATES["terra"] + STAGE_ESTIMATES.get(DECISION_STAGES.get(mode), 0))
 
 
 @contextmanager
@@ -74,14 +92,14 @@ class Journal:
         total = 0.0
         for (_, stage), result in self.results.items():
             price = stage_cost(stage, result)
-            total += price if price is not None else (LUNA_HARD if stage == "luna" else TERRA_HARD)
+            total += price if price is not None else HARD_LIMITS[stage]
         return total
 
     def call(self, box, stage, send):
         identity = (box, stage)
         if identity in self.results:
             return self.results[identity]
-        ceiling = LUNA_HARD if stage == "luna" else TERRA_HARD
+        ceiling = HARD_LIMITS[stage]
         if self.reserved_cost() + ceiling > RUN_CAP:
             raise AuditStopped("The next request could exceed the $10 run ceiling.")
         with self.db:
@@ -93,41 +111,41 @@ class Journal:
         self.results[identity] = result
         if result.get("error") in FATAL:
             raise AuditStopped(f"Provider returned {result['error']}. Resolve it before resuming.")
-        usage = result.get("usage")
-        tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+        tokens = input_tokens(stage, result)
         if type(tokens) is int and tokens > INPUT_RESERVE:
             raise AuditStopped("Actual token usage exceeded the preflight reserve. Recalculate before resuming.")
         return result
 
 
-def question(guidelines):
-    base = providers.openai_questions()[1]["instructions"]
-    return f"{base}\n\nProject annotation guidelines: {guidelines}" if guidelines else base
-
-
 def model_case(item, guidelines):
     case = {"id": item["key"], "proposed_class": item["label"], "class_description": item["class_description"],
-            "question": question(guidelines), "image_mime": "image/jpeg"}
+            "guidelines": guidelines, "image_mime": "image/jpeg"}
     if len(json.dumps(case, ensure_ascii=False).encode("utf-8")) > 2048:
         raise ValueError(f"English class context or rules exceed the preflight text limit for {item['key']}.")
     return case
 
 
 def case_result(mode, request):
-    luna = request("luna") if mode == "luna-terra" else None
-    probability = luna.get("p_defect") if luna is not None else None
-    if probability is not None and probability >= providers.DEFECT_THRESHOLD:
-        return {"status": "defect", "source": luna.get("model") or providers.OPENAI_MODEL,
-                "route": "luna_high_defect", "luna_probability": probability}
-    route = "terra_only" if luna is None else "luna_failed" if probability is None else "terra_review"
+    first = DECISION_STAGES.get(mode)
+    if first:
+        result = request(first)
+        flags = providers.defect_flags(result)
+        if flags:
+            return {"status": "defect", "source": result.get("model") or MODEL_IDS[first], "route": "decision_flag",
+                    "checks": {name: "defect" if name in flags else "unreviewed" for name in providers.BOX_QUESTIONS}}
     terra = request("terra")
-    verdict = terra.get("defect")
-    status = ("defect" if verdict else "pass") if type(verdict) is bool else "unresolved"
-    return {"status": status, "source": terra.get("model") or providers.MODEL, "route": route,
-            "luna_probability": probability, "reason": terra.get("error")}
+    verdicts = terra.get("checks")
+    if verdicts is None:
+        checks = dict.fromkeys(providers.BOX_QUESTIONS, "unresolved")
+        status = "unresolved"
+    else:
+        checks = {name: "defect" if verdicts[name] else "pass" for name in providers.BOX_QUESTIONS}
+        status = "defect" if any(verdicts.values()) else "pass"
+    return {"status": status, "source": terra.get("model") or providers.MODEL,
+            "route": "terra_review" if first else "terra_only", "checks": checks, "reason": terra.get("error")}
 
 
-def run_items(batch, mode, assets_root, output, fingerprint, cases, mock_results, session=None, key=None):
+def run_items(batch, mode, assets_root, output, fingerprint, cases, mock_results, session=None, keys=None):
     with contextmanager_sqlite(output / ".audit.sqlite3") as connection:
         journal = Journal(connection, fingerprint)
         stopped = None
@@ -136,25 +154,29 @@ def run_items(batch, mode, assets_root, output, fingerprint, cases, mock_results
                 continue
             identifier = item["key"]
             if mode == "mock":
-                status, reason = mock_results.get(identifier, ("pass", "Scripted mock verdict."))
-                item.update(status=status, source="mock", route="mock", reason=reason)
+                status, reason, checks = mock_results.get(
+                    identifier, ("pass", "Scripted mock verdict.", dict.fromkeys(providers.BOX_QUESTIONS, "pass")),
+                )
+                item.update(status=status, checks=checks, source="mock", route="mock", reason=reason)
                 continue
             if stopped is not None:
-                item.update(status="unresolved", route="not_requested", reason="Run paused before this candidate.")
+                item.update(status="unresolved", checks=dict.fromkeys(providers.BOX_QUESTIONS, "unresolved"),
+                            route="not_requested", reason="Run paused before this candidate.")
                 continue
             image = (assets_root / Path(item["crop"])).read_bytes()
             case = cases[identifier]
 
             def request(stage):
-                send = providers.request_probability if stage == "luna" else providers.request_verdict
-                return journal.call(identifier, stage, lambda: send(session, key, case, image))
+                return journal.call(identifier, stage,
+                                    lambda: providers.request_stage(session, keys[stage], stage, case, image))
 
             try:
                 item.update(case_result(mode, request))
             except AuditStopped as exc:
-                item.update(status="unresolved", route="run_paused", reason=str(exc))
+                item.update(status="unresolved", checks=dict.fromkeys(providers.BOX_QUESTIONS, "unresolved"),
+                            route="run_paused", reason=str(exc))
                 stopped = str(exc)
-            item["stages"] = {name: journal.results[identifier, name] for name in ("luna", "terra")
+            item["stages"] = {name: journal.results[identifier, name] for name in MODEL_IDS
                               if (identifier, name) in journal.results}
         price, unknown = journal.known_cost()
         return {"known_usd": price, "unpriced_calls": unknown, "requests": len(journal.results)}, stopped

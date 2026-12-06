@@ -1,0 +1,21 @@
+{
+  "manifest_sha256": "6f1f26dcd1913998adc15f5afb494f1c29310e3441dc45bd532a4a0ec3dad63b",
+  "models": {
+    "luna": "gpt-6-luna",
+    "gemini": "gemini-decision-1"
+  },
+  "questions": {
+    "identity": "Does the outlined box fail to identify an instance of the proposed class? Answer yes if it marks background, labels a different class, or mainly encloses a different object. Answer no if the outlined box clearly points to an instance of the proposed class, even when the box is too tight, too loose, or slightly shifted. Use the proposed class and its definition to assess the object inside the outline.",
+    "fit": "Does the outlined box substantially misfit the visible extent of the main object it points to? Answer yes if the outline cuts off a substantial visible part, is noticeably shifted, or includes substantial unnecessary space. Accept minor edge differences. Judge geometry independently of the proposed class. If there is no identifiable object to assess, answer no for this geometry question. Do not infer occluded or out-of-frame parts."
+  },
+  "flag_threshold": 0.8,
+  "pass_candidates": [
+    0.05,
+    0.1,
+    0.15,
+    0.2
+  ],
+  "refusal_route": "review unless the other question independently triggers flag",
+  "criteria_baseline": "historical single-question Decisions",
+  "terra": "offline replay with historical Terra-only verdicts and usage"
+}

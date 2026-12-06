@@ -5,6 +5,8 @@ from html import escape
 import json
 
 STATUSES = {"defect": "Flagged", "unresolved": "Unresolved", "invalid": "Invalid input", "pass": "Passed", "skipped": "Skipped"}
+CHECK_LABELS = {"identity": "Identity", "fit": "Box fit"}
+CHECK_VERDICTS = {**STATUSES, "unreviewed": "Not reviewed"}
 
 
 def html(value):
@@ -24,8 +26,6 @@ def card(item):
         details.append(f"Frame marker {item['number']}")
     if item["score"] is not None:
         details.append(f"Detector score {item['score']}")
-    if item.get("luna_probability") is not None:
-        details.append(f"Luna defect score {item['luna_probability']:.3f}")
     if item.get("source"):
         details.append(item["source"])
     if item.get("route") and item["route"] != item.get("source"):
@@ -33,11 +33,19 @@ def card(item):
     for stage, outcome in item.get("stages", {}).items():
         if outcome.get("error"):
             details.append(f"{stage}: {outcome['error']}")
+    first = next((outcome for stage, outcome in item.get("stages", {}).items() if stage in {"luna", "gemini"}), {})
+    checks = []
+    for name, verdict in item.get("checks", {}).items():
+        score = first.get("scores", {}).get(name)
+        error = first.get("errors", {}).get(name)
+        subtitle = f" · score {score['p_defect']:.3f}" if score else f" · {error.replace('_', ' ')}" if error else ""
+        checks.append(f'<li><strong>{CHECK_LABELS[name]}</strong> {CHECK_VERDICTS[verdict]}{html(subtitle)}</li>')
+    check_list = f'<ul class="checks">{"".join(checks)}</ul>' if checks else ""
     title = f"{label} · {item.get('file_name') or 'Unknown image'}"
     return (
         f'<article data-status="{status}" data-label="{html(label)}">'
         f'<div class="card-head"><div><h2>{html(title)}</h2><p>{html(" · ".join(details))}</p></div>'
-        f'<span class="badge {status}">{STATUSES[status]}</span></div>'
+        f'<span class="badge {status}">{STATUSES[status]}</span></div>{check_list}'
         '<div class="evidence">'
         f'<figure>{preview(item.get("frame"), "Full frame with numbered boxes")}<figcaption>Full frame</figcaption></figure>'
         f'<figure>{preview(item.get("crop"), "Crop with the candidate box outlined")}<figcaption>Candidate crop</figcaption></figure>'
@@ -48,11 +56,17 @@ def card(item):
 def write_report(output, batch, mode, bill, stopped):
     items = batch["items"]
     counts = Counter(item["status"] for item in items)
-    usage = [stage.get("usage") for item in items for stage in item.get("stages", {}).values()]
-    tokens = {field: sum(entry[field] for entry in usage if isinstance(entry, dict) and type(entry.get(field)) is int)
-              for field in ("input_tokens", "output_tokens")}
+    tokens = dict.fromkeys(("input_tokens", "output_tokens"), 0)
+    for item in items:
+        for name, stage in item.get("stages", {}).items():
+            usage = stage.get("usage")
+            if isinstance(usage, dict):
+                for field in tokens:
+                    count = usage.get(f"total_{field}" if name == "gemini" else field)
+                    if type(count) is int:
+                        tokens[field] += count
     summary = {"images": len(batch["frames"]), "boxes": len(items), "outcomes": dict(counts), **bill, **tokens}
-    data = {"schema_version": 1, "mode": mode, "summary": summary, "stopped": stopped, **batch}
+    data = {"schema_version": 2, "mode": mode, "summary": summary, "stopped": stopped, **batch}
     report_json = output / "report.json"
     temp = report_json.with_suffix(".tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -97,6 +111,8 @@ CSS = """
 :root{color-scheme:light;--paper:#f5f4ee;--panel:#fffefa;--ink:#183329;--mute:#4d6257;--line:#d9e2d9;--accent:#ba5d32}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
 main{max-width:1200px;margin:auto;padding:34px 34px 60px}header,.card-head,.filters{display:flex;justify-content:space-between;gap:16px;align-items:center}
+.checks{list-style:none;padding:0;margin:10px 0 14px;display:flex;flex-wrap:wrap;gap:8px}
+.checks li{padding:4px 9px;border:1px solid var(--line);border-radius:6px}.checks strong{margin-right:5px}
 .brand{font-weight:750;text-decoration:none;color:inherit}.brand span{color:var(--accent)}h1{font-size:52px;line-height:1.05;letter-spacing:-.055em;margin:13px 0 6px}
 p{margin:0;color:var(--mute)}.export{border:1px solid var(--line);border-radius:7px;padding:9px 13px;color:var(--ink);font-weight:600;text-decoration:none;white-space:nowrap}
 .summary{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:26px 0 20px}.summary div{background:var(--panel);border:1px solid var(--line);padding:13px;border-radius:8px}

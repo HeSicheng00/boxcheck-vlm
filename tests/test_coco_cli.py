@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from boxcheck import demo, providers
-from boxcheck.cli import audit, main
+from boxcheck.cli import audit, credentials, main
 from boxcheck.coco_audit import AuditStopped, Journal, case_result, estimate
 
 
@@ -23,6 +23,8 @@ class CocoCliTests(unittest.TestCase):
         self.assertEqual(main(["demo", "--output", str(output)]), 0)
         report = json.loads((output / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(report["summary"]["outcomes"], {"defect": 1, "pass": 1, "unresolved": 1})
+        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["items"][0]["checks"], {"identity": "pass", "fit": "defect"})
         self.assertTrue((output / "demo-input" / "PHOTO_CREDITS.md").is_file())
         self.assertTrue(all((output / box["crop"]).is_file() and (output / box["frame"]).is_file() for box in report["items"]))
         self.assertIn("Scripted mock verdicts", (output / "index.html").read_text(encoding="utf-8"))
@@ -62,27 +64,34 @@ class CocoCliTests(unittest.TestCase):
         with patch("boxcheck.cli.credentials", side_effect=AssertionError("Unexpected live setup")):
             audit(self.annotations, self.images, "luna-terra", output, dry_run=True, max_boxes=1)
         self.assertFalse(output.exists())
-        self.assertLessEqual(estimate("terra", 2) + estimate("luna-terra", 2), .043)
+        self.assertLessEqual(estimate("terra", 2) + estimate("luna-terra", 2), .046)
         self.assertGreater(estimate("luna-terra", 1000), 10)
+        self.assertGreater(estimate("gemini-terra", 1), estimate("terra", 1))
 
     def test_cascade_high_score_and_failed_fallback(self):
-        sender = Mock(return_value={"p_defect": .80})
-        self.assertEqual(case_result("luna-terra", sender)["status"], "defect")
-        sender.assert_called_once_with("luna")
-        sender = Mock(side_effect=[{"error": "timeout"}, {"error": "refusal"}])
-        result = case_result("luna-terra", sender)
-        self.assertEqual((result["status"], result["route"], result["reason"]), ("unresolved", "luna_failed", "refusal"))
+        for mode, stage in (("luna-terra", "luna"), ("gemini-terra", "gemini")):
+            sender = Mock(return_value={"scores": {"fit": {"p_defect": .80}}, "errors": {"identity": "refusal"}})
+            result = case_result(mode, sender)
+            self.assertEqual(result["status"], "defect")
+            self.assertEqual(result["checks"], {"identity": "unreviewed", "fit": "defect"})
+            sender.assert_called_once_with(stage)
+            sender = Mock(side_effect=[{"scores": {"identity": {"p_defect": .79}}}, {"error": "refusal"}])
+            result = case_result(mode, sender)
+            self.assertEqual((result["status"], result["route"], result["reason"]),
+                             ("unresolved", "terra_review", "refusal"))
+            self.assertEqual([call.args[0] for call in sender.call_args_list], [stage, "terra"])
 
     def test_resume_keeps_completed_and_interrupted_stages(self):
         db = self.root / "audit.sqlite3"
-        sender = Mock(return_value={"defect": True, "usage": {"input_tokens": 200, "output_tokens": 20}})
+        sender = Mock(return_value={"checks": {"identity": True, "fit": False},
+                                    "usage": {"input_tokens": 200, "output_tokens": 20}})
         with closing(sqlite3.connect(db)) as connection:
             journal = Journal(connection, "digest")
             journal.call("one", "terra", sender)
             with self.assertRaises(RuntimeError):
                 journal.call("two", "luna", Mock(side_effect=RuntimeError("interruption")))
             resumed = Journal(connection, "digest")
-            self.assertTrue(resumed.call("one", "terra", sender)["defect"])
+            self.assertTrue(resumed.call("one", "terra", sender)["checks"]["identity"])
             self.assertEqual(resumed.call("two", "luna", sender)["error"], "interrupted")
             sender.assert_called_once()
             with self.assertRaises(ValueError):
@@ -98,5 +107,24 @@ class CocoCliTests(unittest.TestCase):
                 journal.call("two", "terra", Mock(side_effect=AssertionError("Unexpected request")))
 
     def test_luna_refusal_is_not_a_high_defect_score(self):
-        body = {"answers": [{"name": "criteria", "type": "refusal"}]}
-        self.assertEqual(providers.parse_probability(body)["error"], "refusal")
+        body = {"answers": [{"name": "identity", "type": "refusal"}]}
+        self.assertEqual(providers.parse_decision(body, "luna")["errors"],
+                         {"identity": "refusal", "fit": "missing_answer"})
+
+    def test_gemini_mode_uses_both_credentials_and_reports_both_checks(self):
+        output = self.root / "live"
+        gemini = {"scores": {"fit": {"p_defect": .56}}, "usage": {"total_input_tokens": 100}}
+        terra = {"checks": {"identity": False, "fit": True}, "usage": {"input_tokens": 150, "output_tokens": 20}}
+        with (patch.dict("os.environ", {"OPENAI_API_KEY": "openai-test", "GEMINI_API_KEY": "gemini-test"}),
+              patch("boxcheck.providers.request_stage", side_effect=[gemini, terra]) as sender):
+            self.assertEqual(audit(self.annotations, self.images, "gemini-terra", output, max_boxes=1), 0)
+            self.assertEqual(audit(self.annotations, self.images, "gemini-terra", output, max_boxes=1), 0)
+        self.assertEqual([call.args[1:3] for call in sender.call_args_list],
+                         [("gemini-test", "gemini"), ("openai-test", "terra")])
+        data = json.loads((output / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["summary"]["input_tokens"], 250)
+        self.assertEqual(data["items"][0]["checks"], {"identity": "pass", "fit": "defect"})
+        self.assertIn("score 0.560", (output / "index.html").read_text(encoding="utf-8"))
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "openai-test", "GEMINI_API_KEY": ""}):
+            with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY"):
+                credentials("gemini-terra")

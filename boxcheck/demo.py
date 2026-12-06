@@ -4,9 +4,11 @@ from importlib.resources import files
 import json
 
 MOCK_LABELS = {
-    "box-000001": ("defect", "The box leaves out the forklift's overhead guard and mast."),
-    "box-000002": ("pass", "The box encloses the forklift by the loading door."),
-    "box-000003": ("unresolved", "Simulated model timeout."),
+    "box-000001": ("defect", "The box leaves out the forklift's overhead guard and mast.",
+                   {"identity": "pass", "fit": "defect"}),
+    "box-000002": ("pass", "The box encloses the forklift by the loading door.",
+                   {"identity": "pass", "fit": "pass"}),
+    "box-000003": ("unresolved", "Simulated model timeout.", {"identity": "unresolved", "fit": "unresolved"}),
 }
 
 

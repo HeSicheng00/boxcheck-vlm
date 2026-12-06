@@ -1,6 +1,7 @@
 from collections.abc import Mapping, Sequence
 
 from .adapters.base import AdapterError, DecisionAdapter
+from .questions import BOX_QUESTIONS
 from .types import (
     AuditReport, CheckFailure, CheckKind, CheckResult, CheckStatus, CheckTask, Decision,
     Detection, DetectionResult, FailureKind, Frame, ModelConfig, ProjectRules, ReportStatus,
@@ -8,11 +9,6 @@ from .types import (
 from .validator import InputValidationError, validate_frame
 from .vision import crop_view, numbered_view
 
-BOX_QUESTIONS = (
-    (CheckKind.BOX_FIT, "Does the target box fail to fit the object according to the annotation guidelines?"),
-    (CheckKind.BACKGROUND, "Does the target box mark background instead of an object?"),
-    (CheckKind.LABEL, "Is the assigned label invalid under the project rules or incorrect for the boxed object?"),
-)
 MISSED_DETECTION_QUESTION = "Is there a target that should be annotated under the project rules but has no box?"
 VALID_VERDICTS = (CheckStatus.PASS, CheckStatus.DEFECT, CheckStatus.REVIEW)
 
@@ -33,16 +29,16 @@ def audit_frame(
 
     results = []
     for detection, bounds in validated:
-        crop_bytes, crop_bbox = crop_view(image, bounds)
+        crop_bytes, crop_bbox = crop_view(image, bounds, outline=True)
         checks = tuple(
             _run_check(
                 adapter,
                 CheckTask(
-                    frame.frame_id, kind, question, crop_bytes, rules, model_config,
+                    frame.frame_id, CheckKind(kind), question, crop_bytes, rules, model_config,
                     detection=detection, crop_bbox=crop_bbox,
                 ),
             )
-            for kind, question in BOX_QUESTIONS
+            for kind, question in BOX_QUESTIONS.items()
         )
         results.append(DetectionResult(detection, checks))
 

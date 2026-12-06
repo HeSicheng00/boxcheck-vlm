@@ -7,7 +7,7 @@ import json
 from math import isfinite
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from .types import Detection, Frame
 from .validator import InputValidationError, _validate_box, validate_frame
@@ -75,10 +75,8 @@ def store_image(image, assets, max_size):
 
 
 def marked_crop(image, bounds, assets):
-    raw, (left, top, right, bottom) = crop_view(image, bounds, padding=.5)
+    raw, _ = crop_view(image, bounds, padding=.5, outline=True)
     with Image.open(BytesIO(raw)) as crop:
-        width = min(right - left, bottom - top, max(2, min(crop.size) // 140))
-        ImageDraw.Draw(crop).rectangle((left, top, right - 1, bottom - 1), outline="#ffce36", width=width)
         return store_image(crop, assets, (1024, 1024))
 
 
