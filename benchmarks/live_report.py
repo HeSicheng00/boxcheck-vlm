@@ -9,8 +9,6 @@ from benchmarks.live_cascade import benchmark_samples, read_journal
 from benchmarks.visverify import read_json, write_json
 from boxcheck.coco_audit import DECISION_STAGES, MODEL_IDS, case_result, stage_cost
 
-LABELS = {"terra": "Terra", "luna-terra": "Luna → Terra", "gemini-terra": "Gemini Decision 1 → Terra"}
-
 
 def cost(prices):
     return {"known_usd": sum(price for price in prices if price is not None), "unpriced": prices.count(None)}
@@ -32,7 +30,7 @@ def summarize(rows):
     }
 
 
-def route_rows(samples, journal, mode):
+def route_rows(samples, journal, mode, *, models=MODEL_IDS):
     rows = []
     for sample in samples:
         identifier = sample["id"]
@@ -42,7 +40,7 @@ def route_rows(samples, journal, mode):
             called[stage] = journal[identifier, stage]
             return called[stage]
 
-        result = case_result(mode, request)
+        result = case_result(mode, request, models=models)
         timings = [call.get("elapsed_ms") for call in called.values()]
         rows.append({
             "id": identifier, "expected_defect": sample["expected_defect"], "family": sample["family"],
@@ -61,12 +59,13 @@ def build_report(directory):
         raise ValueError("The benchmark has unattempted samples.")
     result = {
         "manifest_sha256": protocol["manifest_sha256"],
+        "models": protocol["models"],
         "dev_cost": cost([stage_cost(stage, journal[row["id"], stage]) for row in dev for stage in MODEL_IDS]),
         "measured_test_cost": cost([stage_cost(stage, journal[row["id"], stage]) for row in test for stage in MODEL_IDS]),
         "routes": {},
     }
-    for mode in LABELS:
-        rows = route_rows(test, journal, mode)
+    for mode in ("terra", *DECISION_STAGES):
+        rows = route_rows(test, journal, mode, models=protocol["models"])
         result["routes"][mode] = {"overall": summarize(rows), "boxes": rows}
     return result
 
@@ -76,9 +75,11 @@ def as_usd(amount):
 
 
 def write_report(directory, report):
+    gemini = report["models"]["gemini"].replace("gemini-decision-", "Gemini Decision ")
+    labels = {"terra": "Terra", "luna-terra": "Luna → Terra", "gemini-terra": f"{gemini} → Terra"}
     lines = [
         "# Identity and box fit on VisVerify-Bench", "",
-        "Luna, Gemini Decision 1 and Terra each checked the same 320 held-out crops. "
+        f"Luna, {gemini} and Terra each checked the same 320 held-out crops. "
         "The 160 defective boxes include class swaps, geometry errors, wrong targets and mixed errors. "
         "Each cascade directly flags a box when either Decision defect score reaches `0.80`. "
         "Terra's measured verdict and usage are shared across the routing replays.", "",
@@ -87,7 +88,7 @@ def write_report(directory, report):
     ]
     for mode, result in report["routes"].items():
         m = result["overall"]
-        label = LABELS[mode] + (" (replay)" if mode in DECISION_STAGES else "")
+        label = labels[mode] + (" (replay)" if mode in DECISION_STAGES else "")
         lines.append(f"| {label} | {m['correct']}/{m['boxes']} ({m['correct']/m['boxes']:.1%}) | "
                      f"{m['missed_defects']} | {m['false_alarms']} | {m['unresolved']} | "
                      f"{m['terra_calls']} | {as_usd(m['cost'])} |")
@@ -98,7 +99,7 @@ def write_report(directory, report):
         f"Measured cost for all three providers was {as_usd(report['measured_test_cost'])} on the test set "
         f"and {as_usd(report['dev_cost'])} on the eight developer samples.", "",
         "## Correct verdicts by benchmark error type", "",
-        "| Error type | " + " | ".join(LABELS.values()) + " |",
+        "| Error type | " + " | ".join(labels.values()) + " |",
         "| --- | ---: | ---: | ---: |",
     ])
     routes = report["routes"]

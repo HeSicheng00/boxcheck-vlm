@@ -51,8 +51,10 @@ def audit(annotations, images, mode, output, *, predictions=None, rules=None, ma
         if dry_run:
             return 0
 
+        # Older fingerprints included Gemini even for modes that never call it.
+        models = MODEL_IDS if mode == "gemini-terra" else {**MODEL_IDS, "gemini": "gemini-decision-1"}
         identity = {"mode": mode, "batch": batch, "mock": mock_results, "cases": cases,
-                    "models": MODEL_IDS, "questions": providers.BOX_QUESTIONS, "schema": providers.FORMAT,
+                    "models": models, "questions": providers.BOX_QUESTIONS, "schema": providers.FORMAT,
                     "threshold": providers.DEFECT_THRESHOLD, "max_output_tokens": providers.MAX_OUTPUT_TOKENS}
         fingerprint = sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         output.mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,7 @@ OPENAI_CONTEXT_LIMIT = 1_050_000
 OPENAI_LONG_CONTEXT = 272_000
 USD_PER_TOKEN = 0.10 / 1_000_000
 DEFECT_THRESHOLD = .80
-GEMINI_MODEL = "gemini-decision-1"
+GEMINI_MODEL = "gemini-decision-2"
 GEMINI_DECISIONS_API = "https://generativelanguage.googleapis.com/v1beta/decisions"
 GEMINI_CONTEXT_LIMIT = 262_144
 
@@ -186,6 +186,8 @@ def request_stage(session, key, stage, sample, image):
         if response.status_code == 200:
             data = response.json()
             result = parse_response(data) if stage == "terra" else parse_decision(data, stage)
+            if stage == "gemini" and not result["model"]:
+                result["model"] = body["model"]
         else:
             result = {"error": f"http_{response.status_code}"}
             try:
