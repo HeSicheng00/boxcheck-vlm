@@ -125,13 +125,13 @@ def model_case(item, guidelines):
     return case
 
 
-def case_result(mode, request):
+def case_result(mode, request, *, models=MODEL_IDS):
     first = DECISION_STAGES.get(mode)
     if first:
         result = request(first)
         flags = providers.defect_flags(result)
         if flags:
-            return {"status": "defect", "source": result.get("model") or MODEL_IDS[first], "route": "decision_flag",
+            return {"status": "defect", "source": result.get("model") or models[first], "route": "decision_flag",
                     "checks": {name: "defect" if name in flags else "unreviewed" for name in providers.BOX_QUESTIONS}}
     terra = request("terra")
     verdicts = terra.get("checks")
@@ -141,7 +141,7 @@ def case_result(mode, request):
     else:
         checks = {name: "defect" if verdicts[name] else "pass" for name in providers.BOX_QUESTIONS}
         status = "defect" if any(verdicts.values()) else "pass"
-    return {"status": status, "source": terra.get("model") or providers.MODEL,
+    return {"status": status, "source": terra.get("model") or models["terra"],
             "route": "terra_review" if first else "terra_only", "checks": checks, "reason": terra.get("error")}
 
 

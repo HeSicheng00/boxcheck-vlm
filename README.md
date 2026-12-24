@@ -4,7 +4,7 @@
 
 **Find questionable boxes in COCO annotations and detector predictions.**
 
-BoxCheck looks at each outlined crop and asks whether it points to the proposed class and whether it fits the visible object. Screen with **GPT-6 Luna** or **Gemini Decision 1**, then send uncertain boxes to **GPT-6.1 Terra** for review. Open the results beside the original image.
+BoxCheck looks at each outlined crop and asks whether it points to the proposed class and whether it fits the visible object. Screen with **GPT-6 Luna** or **Gemini Decision 2**, then send uncertain boxes to **GPT-6.1 Terra** for review. Open the results beside the original image.
 
 [Try the offline demo](#try-the-offline-demo) · [Audit a COCO dataset](#audit-a-coco-dataset) · [Benchmark](#benchmark) · [Python API](#python-api)
 
@@ -44,7 +44,7 @@ Point BoxCheck to a COCO annotations file and the matching image directory. Set 
 | Mode | Who checks the boxes | API keys |
 | --- | --- | --- |
 | `luna-terra` | Luna screens, Terra reviews | `OPENAI_API_KEY` |
-| `gemini-terra` | Gemini Decision 1 screens, Terra reviews | `GEMINI_API_KEY`, `OPENAI_API_KEY` |
+| `gemini-terra` | Gemini Decision 2 screens, Terra reviews | `GEMINI_API_KEY`, `OPENAI_API_KEY` |
 | `terra` | Terra reviews every valid box | `OPENAI_API_KEY` |
 | `mock` | Scripted checks for validating your local pipeline | None |
 
@@ -83,6 +83,8 @@ Use `--predictions results.json` to audit detector output against the image and 
 The Decision model scores both checks in one request. Either defect score at or above `0.80` flags the box directly. Every other box goes to Terra, including boxes with missing scores. Terra provides a verdict for each check. A box passes when both Terra checks pass.
 
 Open `audit-report/index.html` to filter and inspect the results. The report shows the numbered frame, outlined crop, check results and model source. Use `report.json` for COCO IDs, coordinates, Decision scores, confidence and stage outcomes. Run again with the same inputs, settings and output directory to resume from the saved journal.
+
+Use a new output directory when upgrading an audit from Gemini Decision 1 to 2. The default `0.80` threshold still applies. Evaluate it on labeled examples using both checks together to calibrate it for the new model. [Google's migration guide](https://aistudio.google.com/docs/decisions-api#calibration-migration)
 
 ## Benchmark
 
